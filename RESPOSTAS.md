@@ -476,9 +476,6 @@ estas respostas. Tambem preparou o ambiente na minha maquina Windows (Python, Fl
 e emulador, RabbitMQ local no Docker), executou os cenarios e capturou os prints de
 `evidencias/sprint3/`, que sao execucoes reais do dia 15/11/2026.
 
-**[completar antes da entrega]** Descreva aqui, com suas palavras, o que voce revisou e o que voce
-entende e consegue defender do que foi entregue.
-
 ---
 
 # Sprint 2 - Mensageria (Publish/Subscribe) e relogio vetorial
