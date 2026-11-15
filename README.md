@@ -7,8 +7,8 @@ cada um partindo do codigo do anterior.
 | Sprint | Unidade | Tecnologia | Conceito de Sistemas Distribuidos |
 |--------|---------|-----------|------------------------------------|
 | 1 | U2 - Desenvolvimento Web | API REST / MVC | Relogio logico de Lamport |
-| 2 (atual) | U3 - Comunicacao indireta | Mensageria / Pub-Sub | Relogio vetorial |
-| 3 | U4 - Desenvolvimento Movel | App Flutter | Consenso (eleicao de lider) |
+| 2 | U3 - Comunicacao indireta | Mensageria / Pub-Sub | Relogio vetorial |
+| 3 (atual) | U4 - Desenvolvimento Movel | App Flutter | Consenso (eleicao de lider) |
 | 4 | U5 - Computacao em Nuvem | Containers | Transacoes distribuidas (2PC/Saga) |
 
 Respostas as questoes e decisoes de design de cada sprint: [`RESPOSTAS.md`](RESPOSTAS.md).
@@ -21,6 +21,34 @@ Respostas as questoes e decisoes de design de cada sprint: [`RESPOSTAS.md`](RESP
 
 <!-- COLE AQUI O LINK DO VIDEO (YouTube nao listado ou Google Drive com acesso liberado) -->
 **Link:** https://drive.google.com/file/d/1o0iDUWmXVWTNY_zbuLkg9JuUGPX5-Kyc/view?usp=sharing
+
+## Video de apresentacao (Sprint 3)
+
+<!-- COLE AQUI O LINK DO VIDEO (YouTube nao listado ou Google Drive com acesso liberado) -->
+**Link:**
+
+## Novidades do Sprint 3
+
+- **Eleicao de lider (Bully)** entre as 3 agencias (`agencia/src/services/bully.py`): ao subir,
+  cada agencia inicia uma eleicao; vence sempre a de maior id entre as ativas. Um heartbeat
+  (3 s) verifica a lider e dispara nova eleicao se ela parar de responder. A lider ainda e so
+  informativa: no Sprint 4 ela vai coordenar as transacoes distribuidas.
+- **Historico de liderancas** reconstruido a partir dos logs (`agencia/historico_lideranca.py`).
+- **Sincronizacao offline-first** (`POST /contas/{id}/sincronizar`): o app manda o vetor que
+  conhecia da agencia; se o vetor atual for diferente, a agencia recusa com 409 e devolve o
+  estado real da conta.
+- **App Flutter** (`app_mobile/`): login, saldo, deposito, saque, transferencia, painel da
+  lider em tempo real com indicador de agencias ativas, cache local, fila de pendentes e
+  sincronizacao automatica. Instrucoes em [`app_mobile/README.md`](app_mobile/README.md).
+
+```
+App Flutter ──REST──> Agencia 0 ─┐        GET /bully/lider (a cada 3 s, nas 3 agencias)
+   │  SQLite: cache + fila        ├─ Bully: ELEICAO / COORDENADOR / heartbeat entre si
+   └─ ao reconectar:              │
+      POST /contas/{id}/sincronizar {vetorConhecido} ──> IGUAL? aplica : 409 + estado real
+                      Agencia 1 ─┤
+                      Agencia 2 ─┘ (maior id ativo = lider)
+```
 
 ## Arquitetura (Sprint 2)
 
@@ -71,16 +99,20 @@ iceibank/
 │   │   ├── routes.py         # declaracao das rotas
 │   │   ├── models/           # entidade Conta e schemas Pydantic (inclui MensagemCredito)
 │   │   ├── controllers/      # contas e transferencias (inclui o consumidor de creditos)
-│   │   ├── services/         # relogio vetorial, registro de eventos e mensageria
+│   │   ├── services/         # relogio vetorial, registro de eventos, mensageria e Bully
 │   │   └── auth/             # autenticacao JWT
-│   ├── tests/                # testes do relogio vetorial
+│   ├── tests/                # relogio vetorial, Bully e sincronizacao offline
 │   ├── data/                 # logs .jsonl gerados em execucao (fora do Git)
 │   ├── mesclar_logs.py       # linha do tempo causal: pares concorrentes e causais
 │   ├── mensagens_mortas.py   # inspeciona e reprocessa a fila-mortas
-│   └── capturar-evidencias-sprint2.sh
+│   ├── historico_lideranca.py # Sprint 3: linha do tempo de lideres a partir dos logs
+│   ├── capturar-evidencias-sprint2.sh
+│   └── capturar-evidencias-sprint3.sh
 ├── frontend/             # interface web que consome a API autenticada
+├── app_mobile/           # Sprint 3: app Flutter (ver app_mobile/README.md)
 ├── evidencias/sprint1/   # prints do Sprint 1
 ├── evidencias/sprint2/   # prints do Sprint 2
+├── evidencias/sprint3/   # prints do Sprint 3
 └── RESPOSTAS.md          # respostas as questoes e justificativas de design
 ```
 
@@ -163,7 +195,37 @@ cd agencia && python mensagens_mortas.py                # lista, sem remover
 cd agencia && python mensagens_mortas.py --reprocessar  # devolve para a fila de origem
 ```
 
-### Testes do relogio vetorial
+### Eleicao de lider (Sprint 3)
+
+Com as 3 agencias no ar, consulte quem cada uma considera lider:
+
+```bash
+curl http://localhost:4000/bully/lider
+curl http://localhost:4001/bully/lider
+curl http://localhost:4002/bully/lider
+```
+
+O heartbeat e o timeout sao configuraveis por variavel de ambiente (padrao 3000 ms e 1000 ms):
+
+```bash
+BULLY_INTERVALO_MS=2000 BULLY_TIMEOUT_MS=800 AGENCIA_ID=0 python -m src.main
+```
+
+Historico de liderancas reconstruido dos logs (apague `data/*.jsonl` antes de uma demo limpa):
+
+```bash
+cd agencia && python historico_lideranca.py
+cd agencia && python historico_lideranca.py --so-lideres
+```
+
+### App Flutter (Sprint 3)
+
+Ver [`app_mobile/README.md`](app_mobile/README.md).
+
+### Testes
+
+Relogio vetorial, algoritmo de Bully (3 agencias simuladas em memoria) e endpoint de
+sincronizacao:
 
 ```bash
 cd agencia && python -m pytest tests/ -v
@@ -181,6 +243,16 @@ cd agencia && source venv/bin/activate
 ./capturar-evidencias-sprint2.sh dead-letter      # funcionalidade-adicional.png
 ```
 
+Sprint 3 (os 4 prints de backend; os do app sao feitos no emulador):
+
+```bash
+cd agencia && source venv/bin/activate
+./capturar-evidencias-sprint3.sh eleicao     # eleicao-inicial.png
+./capturar-evidencias-sprint3.sh failover    # failover.png
+./capturar-evidencias-sprint3.sh historico   # historico-lideranca.png
+./capturar-evidencias-sprint3.sh conflito    # conflito-sincronizacao.png
+```
+
 `agencia/demonstracao.sh` e `agencia/capturar-evidencias.sh` sao os roteiros do Sprint 1 e
 foram mantidos como historico (ainda usam a rota `creditar-remoto`, que nao existe mais).
 
@@ -195,6 +267,13 @@ foram mantidos como historico (ainda usam a rota `creditar-remoto`, que nao exis
 | POST | `/contas/{id}/sacar` | token de usuario | Saque |
 | POST | `/transferencias` | token de usuario | Local, ou publicacao no RabbitMQ se o destino for outra agencia. Aceita `Idempotency-Key` |
 | GET | `/status` | publica | Identidade da agencia, relogio vetorial atual e contas sob sua guarda |
+| POST | `/contas/{id}/sincronizar` | token de usuario | Sprint 3: aplica operacao feita offline (`DEPOSITO`, `SAQUE`, `TRANSFERENCIA`) se `vetorConhecido` == vetor atual; senao 409. Aceita `Idempotency-Key` |
+| POST | `/bully/eleicao` | entre agencias | Sprint 3: mensagem de eleicao (`origemId`, `vetorEnvio`); o 200 e o "OK" |
+| POST | `/bully/coordenador` | entre agencias | Sprint 3: anuncio da nova lider (`liderId`, `vetorEnvio`) |
+| GET | `/bully/lider` | publica | Sprint 3: `{idAgencia, liderAtual}`; usada pelo heartbeat e pelo app |
+
+`GET /contas/{id}` passou a devolver tambem `vetorAtual` (o vetor da agencia no momento da
+leitura), que o app guarda para a sincronizacao offline.
 
 A rota interna `/contas/{id}/creditar-remoto` do Sprint 1 foi removida: o credito remoto
 agora chega pela fila.
