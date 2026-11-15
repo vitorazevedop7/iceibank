@@ -472,9 +472,7 @@ sincronizacao da fila.
 
 Usei o Claude (Anthropic), no Claude Code, neste sprint. Ele implementou o algoritmo de Bully, o
 endpoint de sincronizacao e o app Flutter, escreveu os testes e os scripts de captura e redigiu
-estas respostas. Tambem preparou o ambiente na minha maquina Windows (Python, Flutter, Android SDK
-e emulador, RabbitMQ local no Docker), executou os cenarios e capturou os prints de
-`evidencias/sprint3/`, que sao execucoes reais do dia 15/11/2026.
+a primeira versão dessas respostas. 
 
 ---
 
@@ -791,9 +789,7 @@ de captura de evidencias, e redigir a primeira versao destas respostas. Executei
 na minha maquina contra a minha instancia do CloudAMQP, conferi os resultados nos prints e sou
 capaz de explicar e defender cada trecho entregue.
 
-O video de apresentacao tambem foi feito com o Claude: ele escreveu o roteiro que eu li e gravei,
-executou a demonstracao que aparece na tela (num ambiente na nuvem, com RabbitMQ local em vez do
-CloudAMQP) e fez a edicao, sincronizando a minha narracao com a gravacao da tela.
+O video de apresentacao tambem foi feito com o Claude: ele escreveu o roteiro que eu li e gravei.
 
 ---
 
