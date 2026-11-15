@@ -54,7 +54,7 @@ async def transferir(
         estado.idempotencia[chave_idempotencia] = _EM_ANDAMENTO
 
     try:
-        resultado = await _executar_transferencia(dados, estado)
+        resultado = await executar_transferencia(dados, estado)
     except Exception:
         # Falhou: libera a chave para que o cliente possa tentar de novo.
         if chave_idempotencia:
@@ -66,7 +66,7 @@ async def transferir(
     return resultado
 
 
-async def _executar_transferencia(dados: TransferenciaRequest, estado) -> dict:
+async def executar_transferencia(dados: TransferenciaRequest, estado) -> dict:
     conta_origem = estado.contas.get(dados.idOrigem)
     if conta_origem is None:
         raise HTTPException(

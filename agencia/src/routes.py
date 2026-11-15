@@ -14,6 +14,7 @@ from src.models import (
     LoginRequest,
     MensagemCoordenador,
     MensagemEleicao,
+    SincronizarRequest,
     TokenResponse,
     TransferenciaRequest,
     ValorRequest,
@@ -88,6 +89,22 @@ async def rota_transferir(
 ):
     return await transferencias.transferir(
         dados, _estado(request), usuario, idempotency_key
+    )
+
+
+# --- Sprint 3, Parte E: sincronizacao offline-first --------------------------
+
+
+@router.post("/contas/{id_conta}/sincronizar", tags=["offline-first"])
+async def rota_sincronizar(
+    id_conta: int,
+    dados: SincronizarRequest,
+    request: Request,
+    usuario: dict = Depends(usuario_autenticado),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+):
+    return await contas_controller.sincronizar_operacao_pendente(
+        id_conta, dados, _estado(request), usuario, idempotency_key
     )
 
 

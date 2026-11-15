@@ -1,5 +1,7 @@
 """Schemas Pydantic: validacao de entrada e formato de saida da API."""
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from src import config
@@ -73,3 +75,19 @@ class MensagemEleicao(BaseModel):
 class MensagemCoordenador(BaseModel):
     liderId: int = Field(ge=0, lt=config.NUMERO_AGENCIAS)
     vetorEnvio: list[int] = Field(**_VETOR)
+
+
+# --- Sprint 3: sincronizacao offline-first -----------------------------------
+
+
+class SincronizarRequest(BaseModel):
+    """Operacao feita pelo app enquanto estava offline.
+
+    `vetorConhecido` e o vetor da agencia que o app tinha na ultima leitura da conta
+    (devolvido por GET /contas/{id} em `vetorAtual`).
+    """
+
+    tipo: Literal["DEPOSITO", "SAQUE", "TRANSFERENCIA"]
+    valor: float = Field(gt=0)
+    vetorConhecido: list[int] = Field(**_VETOR)
+    idDestino: int | None = Field(default=None, ge=0, description="Obrigatorio em TRANSFERENCIA")
