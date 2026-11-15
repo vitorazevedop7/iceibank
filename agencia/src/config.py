@@ -17,10 +17,17 @@ OFFSET = int(os.getenv("OFFSET", "0"))
 NUMERO_AGENCIAS = 3
 PORTA_BASE = 4000 + OFFSET
 
+# Endereco que as agencias usam para chamar umas as outras (Bully). E 127.0.0.1, e
+# nao "localhost", de proposito: no Windows, "localhost" tenta primeiro o IPv6
+# (::1), onde o uvicorn nao escuta, e cada conexao nova leva ~2 s para cair no
+# IPv4 - mais que o timeout de 1 s do Bully, o que faria uma agencia viva parecer
+# morta numa eleicao.
+HOST_AGENCIAS = os.getenv("HOST_AGENCIAS", "127.0.0.1")
+
 AGENCIAS = [
-    {"id": 0, "url": f"http://localhost:{PORTA_BASE}"},
-    {"id": 1, "url": f"http://localhost:{PORTA_BASE + 1}"},
-    {"id": 2, "url": f"http://localhost:{PORTA_BASE + 2}"},
+    {"id": 0, "url": f"http://{HOST_AGENCIAS}:{PORTA_BASE}"},
+    {"id": 1, "url": f"http://{HOST_AGENCIAS}:{PORTA_BASE + 1}"},
+    {"id": 2, "url": f"http://{HOST_AGENCIAS}:{PORTA_BASE + 2}"},
 ]
 
 
