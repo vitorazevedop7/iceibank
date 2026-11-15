@@ -12,7 +12,7 @@ Backend em Python + FastAPI | Frontend em Vite + React + TypeScript | App mobile
 # Sprint 3 - Consenso (Bully), app Flutter e offline-first
 
 Evidencias em `evidencias/sprint3/`. Os 4 prints de backend sao gerados por
-`agencia/capturar-evidencias-sprint3.sh`; os 4 do app, no emulador Android, seguindo o roteiro
+`agencia/capturar-evidencias-sprint3.ps1` (Windows; ha uma versao `.sh` para macOS); os 4 do app, no emulador Android, seguindo o roteiro
 de `app_mobile/README.md`.
 
 | Print | O que mostra |
@@ -57,9 +57,19 @@ ouvindo a porta, as duas parecem "fora do ar" (conexao recusada dentro do timeou
 declara lider legitimamente com a informacao que tinha. Quando a 2 sobe, ela inicia a propria
 eleicao, nao encontra ninguem maior, se declara lider e anuncia - e a 0 aceita.
 
-**[conferir]** No meu `eleicao-inicial.png`/`historico-lideranca.png`, a sequencia foi:
-_(ex.: Agencia 0 e Agencia 1 declararam TORNOU_LIDER antes da 2; em menos de 1 s todas
-receberam LIDER_ANUNCIADO da Agencia 2)_.
+No que eu observei (subida simultanea das 3 no Windows, em 15/11/2026), quem declarou
+`TORNOU_LIDER` **varias vezes** foi a propria Agencia 2: tres vezes em ~80 ms. A 0 e a 1 nao
+chegaram a se declarar lideres, porque a 2 ja estava ouvindo quando elas perguntaram. Cada
+eleicao recebida de uma agencia menor (`ELEICAO_RECEBIDA de 1`, depois `de 0`) fez a 2 iniciar
+outra eleicao propria e se reanunciar, e por isso a 0 e a 1 receberam `LIDER_ANUNCIADO` da 2 tres
+vezes cada. O caso de uma agencia menor se eleger aparece quando ela sobe antes das maiores
+(coberto em `test_agencia_menor_sozinha_se_elege` e `test_maior_que_sobe_depois_contesta_a_lideranca`).
+Em nenhum dos casos e bug: o algoritmo aceita declaracoes provisorias e converge para o maior id.
+
+Observei tambem um problema real que quase virou bug: no Windows, chamar `localhost` faz cada
+conexao nova tentar o IPv6 (`::1`) primeiro, onde o uvicorn nao escuta, e so cair no IPv4 depois
+de ~2,2 s - mais que o timeout de 1 s do Bully. Uma agencia viva pareceria morta numa eleicao.
+Por isso as agencias passaram a se chamar por `127.0.0.1` (`HOST_AGENCIAS` em `config.py`).
 
 Para garantir a convergencia mesmo nessa corrida, acrescentei uma regra que o codigo de exemplo
 do roteiro nao tinha: se uma agencia recebe `COORDENADOR` de alguem com id **menor** que o dela,
@@ -149,9 +159,12 @@ lideres nao consigam agir ao mesmo tempo.
 
 ### 1. Quantas vezes a lideranca mudou de maos na subida? Isso tem custo?
 
-**[conferir]** Na minha execucao, o resumo do `historico_lideranca.py` mostrou _N_ declaracoes
-`TORNOU_LIDER` e _M_ trocas de lideranca antes de estabilizar na Agencia 2. _(O script imprime
-os dois numeros na secao "Resumo".)_
+Na minha execucao (subida -> queda da 2 -> volta da 2), o resumo do `historico_lideranca.py`
+mostrou 5 declaracoes `TORNOU_LIDER` e 2 trocas de lideranca. Na subida em si, a lideranca **nao
+mudou de maos**: as tres primeiras declaracoes foram todas da Agencia 2 (marcadas como
+"reafirmada"), em ~80 ms. As 2 trocas vieram depois, do failover (2 -> 1) e da volta da 2
+(1 -> 2). Ainda assim, so a subida gerou 8 eleicoes iniciadas, 4 recebidas e 9 anuncios para
+chegar a uma unica resposta.
 
 Mesmo sem afetar o resultado final, a tempestade tem custo: cada eleicao custa O(n^2) mensagens
 no pior caso (cada agencia pergunta a todas as maiores, e cada uma que responde inicia a propria
@@ -418,10 +431,20 @@ leitura do JWT, serializacao da fila e a tela de login.
 
 ## Regressao dos Sprints 1 e 2
 
-**[conferir]** Preencha com o resultado da sua verificacao (mesmo formato da tabela do Sprint 2):
-login e transferencia pelo frontend web, 401/403, transferencia entre agencias pela fila, dead-letter
-e `python -m pytest tests/`. A unica mudanca de contrato e aditiva: `GET /contas/{id}` passou a
-incluir `vetorAtual`, campo que o frontend web ignora.
+Pela API, com as 3 agencias rodando contra um RabbitMQ local (Docker), em 15/11/2026:
+
+| Verificacao | Resultado |
+|---|---|
+| Login (ana na Agencia 0, bruno na Agencia 1) | ok |
+| Criar conta 0 e conta 1 | 201 / 201 |
+| Transferencia 0 -> 1 pela fila | "publicada para a Agencia 1"; saldo da conta 1 foi de 50 para 80 |
+| `GET /contas/0` sem token | 401 |
+| bruno consultando a conta 0 (da ana) | 403 |
+| Testes (`python -m pytest tests/`) | 30 passaram (14 do relogio vetorial + 7 do Bully + 9 da sincronizacao) |
+
+**[conferir]** Falta o frontend web (login e transferencia pela tela), que nao foi testado nessa
+rodada. A unica mudanca de contrato e aditiva: `GET /contas/{id}` passou a incluir `vetorAtual`,
+campo que o frontend web ignora.
 
 ---
 

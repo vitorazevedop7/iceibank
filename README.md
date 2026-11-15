@@ -159,6 +159,32 @@ ultimos digitos da matricula: `OFFSET=42 AGENCIA_ID=0 python -m src.main`.
 
 Documentacao interativa da API (gerada pelo FastAPI): <http://localhost:4000/docs>
 
+#### No Windows (PowerShell)
+
+```powershell
+cd agencia
+python -m venv venv
+.\venv\Scripts\pip install -r requirements.txt
+```
+
+Tres terminais do PowerShell, um por agencia:
+
+```powershell
+cd agencia; $env:AGENCIA_ID=0; .\venv\Scripts\python -m src.main
+```
+
+```powershell
+cd agencia; $env:AGENCIA_ID=1; .\venv\Scripts\python -m src.main
+```
+
+```powershell
+cd agencia; $env:AGENCIA_ID=2; .\venv\Scripts\python -m src.main
+```
+
+No PowerShell, prefira `127.0.0.1` a `localhost` nas consultas: no Windows, `localhost` tenta
+o IPv6 primeiro e cada chamada demora ~2 s a mais (por isso as agencias tambem se chamam
+por `127.0.0.1`; ver `HOST_AGENCIAS` em `config.py`).
+
 ### 3. Frontend
 
 ```bash
@@ -199,16 +225,16 @@ cd agencia && python mensagens_mortas.py --reprocessar  # devolve para a fila de
 
 Com as 3 agencias no ar, consulte quem cada uma considera lider:
 
-```bash
-curl http://localhost:4000/bully/lider
-curl http://localhost:4001/bully/lider
-curl http://localhost:4002/bully/lider
+```powershell
+Invoke-RestMethod http://127.0.0.1:4000/bully/lider
+Invoke-RestMethod http://127.0.0.1:4001/bully/lider
+Invoke-RestMethod http://127.0.0.1:4002/bully/lider
 ```
 
 O heartbeat e o timeout sao configuraveis por variavel de ambiente (padrao 3000 ms e 1000 ms):
 
-```bash
-BULLY_INTERVALO_MS=2000 BULLY_TIMEOUT_MS=800 AGENCIA_ID=0 python -m src.main
+```powershell
+$env:BULLY_INTERVALO_MS=2000; $env:BULLY_TIMEOUT_MS=800; $env:AGENCIA_ID=0; .\venv\Scripts\python -m src.main
 ```
 
 Historico de liderancas reconstruido dos logs (apague `data/*.jsonl` antes de uma demo limpa):
@@ -243,15 +269,20 @@ cd agencia && source venv/bin/activate
 ./capturar-evidencias-sprint2.sh dead-letter      # funcionalidade-adicional.png
 ```
 
-Sprint 3 (os 4 prints de backend; os do app sao feitos no emulador):
+### Evidencias automaticas do Sprint 3 (Windows)
 
-```bash
-cd agencia && source venv/bin/activate
-./capturar-evidencias-sprint3.sh eleicao     # eleicao-inicial.png
-./capturar-evidencias-sprint3.sh failover    # failover.png
-./capturar-evidencias-sprint3.sh historico   # historico-lideranca.png
-./capturar-evidencias-sprint3.sh conflito    # conflito-sincronizacao.png
+`agencia/capturar-evidencias-sprint3.ps1` faz o mesmo no Windows para os 4 prints de backend
+(os do app sao feitos no emulador). Maximize a janela do PowerShell antes:
+
+```powershell
+cd agencia
+powershell -ExecutionPolicy Bypass -File .\capturar-evidencias-sprint3.ps1 eleicao     # eleicao-inicial.png
+powershell -ExecutionPolicy Bypass -File .\capturar-evidencias-sprint3.ps1 failover    # failover.png
+powershell -ExecutionPolicy Bypass -File .\capturar-evidencias-sprint3.ps1 historico   # historico-lideranca.png
+powershell -ExecutionPolicy Bypass -File .\capturar-evidencias-sprint3.ps1 conflito    # conflito-sincronizacao.png
 ```
+
+No macOS, `agencia/capturar-evidencias-sprint3.sh` tem os mesmos cenarios.
 
 `agencia/demonstracao.sh` e `agencia/capturar-evidencias.sh` sao os roteiros do Sprint 1 e
 foram mantidos como historico (ainda usam a rota `creditar-remoto`, que nao existe mais).
