@@ -1,0 +1,30 @@
+name: iceibank_app
+description: App mobile do ICEIBank (Sprint 3) - fluxo bancario, painel de lideranca e modo offline-first.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # HTTP para a API REST das agencias (a mesma que o frontend web usa).
+  http: ^1.2.2
+  # Armazenamento local: cache das contas e fila de operacoes pendentes (SQLite).
+  sqflite: ^2.4.1
+  path: ^1.9.0
+  # Detecta quando a conectividade volta, para sincronizar a fila sozinho.
+  connectivity_plus: ^6.1.0
+  # Guarda o JWT fora do armazenamento comum (Keystore no Android, Keychain no iOS).
+  flutter_secure_storage: ^9.2.2
+  # Chave de idempotencia de cada operacao pendente.
+  uuid: ^4.5.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
