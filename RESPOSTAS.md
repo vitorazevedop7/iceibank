@@ -12,8 +12,10 @@ Backend em Python + FastAPI | Frontend em Vite + React + TypeScript | App mobile
 # Sprint 3 - Consenso (Bully), app Flutter e offline-first
 
 Evidencias em `evidencias/sprint3/`. Os 4 prints de backend sao gerados por
-`agencia/capturar-evidencias-sprint3.ps1` (Windows; ha uma versao `.sh` para macOS); os 4 do app, no emulador Android, seguindo o roteiro
-de `app_mobile/README.md`.
+`agencia/capturar-evidencias-sprint3.ps1` (Windows; ha uma versao `.sh` para macOS). Os do app
+foram feitos no emulador Android (Pixel 6, Android 15, build release do app), com a tela inteira
+capturada: emulador a esquerda e, a direita, um terminal com `Get-Date` e o `/bully/lider` de cada
+agencia atualizando a cada segundo. Os prints com duas metades mostram o antes e o depois.
 
 | Print | O que mostra |
 |-------|--------------|
@@ -25,10 +27,8 @@ de `app_mobile/README.md`.
 | `app-failover.png` | painel do app trocando de lider sozinho depois da queda |
 | `app-offline.png` | modo aviao: deposito na fila, saldo provisorio |
 | `app-sincronizacao.png` | conexao de volta: fila sincronizada sem toque |
-
-> **Observacao para revisao antes da entrega:** os trechos marcados com **[conferir]** dependem
-> do que aparece na execucao (quantidade de eleicoes na subida, por exemplo). Ajuste-os com os
-> numeros dos seus prints.
+| `app-conflito.png` (extra) | tarefa 10.2.5: saque offline + deposito pela API; ao reconectar, 409 e dialogo com o saldo real |
+| `app-falso-conflito-eleicao.png` (extra) | 409 causado so pelas eleicoes do Bully (ver 9.6.2) |
 
 ---
 
@@ -186,7 +186,9 @@ A cada **3 s** (`Intervalos.lideranca` em `app_mobile/lib/config.dart`), com tim
 agencia. Escolhi o mesmo valor do heartbeat das agencias porque consultar mais rapido nao
 mostraria a troca antes: as proprias agencias so descobrem a queda da lider no proximo heartbeat
 (ate ~4 s). Consultar mais devagar (30 s) pouparia bateria, mas o painel ficaria visivelmente
-atrasado em relacao ao que acontece.
+atrasado em relacao ao que acontece. No `app-failover.png`, a Agencia 2 caiu as 12:55:09 e o
+painel ja mostrava a Agencia 1 as 12:55:14: cerca de 5 s, somando heartbeat, eleicao e o proximo
+ciclo de consulta do app.
 
 Para limitar o custo no celular:
 - o polling **para quando o app vai para segundo plano** (`didChangeAppLifecycleState`) e volta
@@ -264,6 +266,13 @@ evento nao tocou a conta 0. O teste `test_operacao_em_outra_conta_da_mesma_agenc
 mostra isso. Neste projeto ha ainda mais fontes de "falso conflito": as mensagens do Bully
 (eleicoes, anuncios) e os creditos remotos recebidos pela fila tambem avancam o vetor.
 
+Isso apareceu de verdade nos meus testes (`app-falso-conflito-eleicao.png`): fiz um deposito
+offline de R$ 100 com o vetor `[21, 18, 14]`. Enquanto o app estava em modo aviao, derrubei e
+religuei a Agencia 2 para os prints de failover, e as eleicoes levaram o vetor da Agencia 0 para
+`[33, 39, 14]` sem nenhuma operacao na conta 0 (o saldo real continuava R$ 550). Ao reconectar, a
+agencia respondeu 409. O app mostrou o dialogo, eu escolhi "Aplicar sobre o saldo real", e o
+deposito entrou (R$ 650). Com versao por conta, esse conflito nao teria existido.
+
 A simplificacao existe porque reaproveita o relogio que ja existia, sem estado novo, e e
 **conservadora**: na duvida recusa, e recusar uma operacao bancaria e muito menos grave que
 aplica-la sobre um estado que a pessoa nao viu.
@@ -311,8 +320,10 @@ O token, por ser credencial, nao vai para o SQLite: fica no `flutter_secure_stor
 
 ### 2. O que aconteceu na tela quando a sincronizacao foi recusada?
 
-**[conferir com o seu teste]** Ao reconectar, o banner mostra "Sincronizando operacoes
-pendentes...". A agencia responde 409 e o app:
+No teste da tarefa 5 (`app-conflito.png`): com o emulador em modo aviao, fiz um saque de R$ 30
+pelo app (foi para a fila com o vetor `[36, 39, 14]`); em seguida depositei R$ 25 na mesma conta
+direto pela API (saldo real R$ 715). Ao desligar o modo aviao, sem tocar no app, a agencia
+respondeu 409 e o app:
 
 1. troca o saldo da conta pelo **saldo real** devolvido pela agencia (o cache e corrigido);
 2. mostra uma SnackBar vermelha "Saque de R$ X NAO foi aplicado: a conta mudou enquanto o app
@@ -321,6 +332,8 @@ pendentes...". A agencia responde 409 e o app:
    "Aplicar sobre o saldo real" ou "Descartar";
 4. mantem a operacao na fila marcada como **Conflito** (icone vermelho, saldo real e vetor), com
    um botao "Resolver" - se a pessoa fechar o app, a decisao continua pendente.
+
+Escolhi "Descartar": o saque saiu da fila e a conta ficou com os R$ 715 reais, sem o saque.
 
 Enquanto houver um conflito sem decisao, as demais pendentes da mesma agencia esperam (a ordem da
 fila e preservada). Escolhi essa abordagem pelo motivo da 9.6.3: em dinheiro, o app nao decide
@@ -442,19 +455,29 @@ Pela API, com as 3 agencias rodando contra um RabbitMQ local (Docker), em 15/11/
 | bruno consultando a conta 0 (da ana) | 403 |
 | Testes (`python -m pytest tests/`) | 30 passaram (14 do relogio vetorial + 7 do Bully + 9 da sincronizacao) |
 
-**[conferir]** Falta o frontend web (login e transferencia pela tela), que nao foi testado nessa
-rodada. A unica mudanca de contrato e aditiva: `GET /contas/{id}` passou a incluir `vetorAtual`,
-campo que o frontend web ignora.
+| Frontend web: login da ana | ok, painel aberto na Agencia 0 |
+| Frontend web: consulta de saldo e transferencia 0 -> 1 | "Transferencia de R$ 30.00 publicada para a Agencia 1"; conta 0 de 715 para 685, conta 1 de 50 para 80 |
+
+A unica mudanca de contrato e aditiva: `GET /contas/{id}` passou a incluir `vetorAtual`, campo
+que o frontend web ignora.
+
+Tambem observado no app: o JWT expira em 15 minutos, e o app tratou isso bem no meio do teste
+offline - ao reconectar, a primeira requisicao deu 401, o app voltou ao login com o aviso "Sua
+sessao expirou... as operacoes pendentes continuam guardadas" e, depois do novo login, retomou a
+sincronizacao da fila.
 
 ---
 
 ## Declaracao de uso de IA
 
-**[conferir e ajustar]** Usei o Claude (Anthropic), no Claude Code, como assistente neste sprint:
-para implementar o algoritmo de Bully, o endpoint de sincronizacao e o app Flutter, escrever os
-testes e o script de captura de evidencias, e redigir a primeira versao destas respostas. Executei
-os cenarios na minha maquina, conferi os resultados nos prints e sou capaz de explicar e defender
-cada trecho entregue.
+Usei o Claude (Anthropic), no Claude Code, neste sprint. Ele implementou o algoritmo de Bully, o
+endpoint de sincronizacao e o app Flutter, escreveu os testes e os scripts de captura e redigiu
+estas respostas. Tambem preparou o ambiente na minha maquina Windows (Python, Flutter, Android SDK
+e emulador, RabbitMQ local no Docker), executou os cenarios e capturou os prints de
+`evidencias/sprint3/`, que sao execucoes reais do dia 15/11/2026.
+
+**[completar antes da entrega]** Descreva aqui, com suas palavras, o que voce revisou e o que voce
+entende e consegue defender do que foi entregue.
 
 ---
 
