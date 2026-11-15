@@ -24,8 +24,9 @@ Respostas as questoes e decisoes de design de cada sprint: [`RESPOSTAS.md`](RESP
 
 ## Video de apresentacao (Sprint 3)
 
-<!-- COLE AQUI O LINK DO VIDEO (YouTube nao listado ou Google Drive com acesso liberado) -->
-**Link:**
+**Link:** https://drive.google.com/file/d/1Nv0f63_q6d98vEIBSkjeXeH-HFnOyD9O/view?usp=sharing
+
+Video sem narracao, com legendas explicando cada etapa (7,8 min).
 
 ## Novidades do Sprint 3
 
