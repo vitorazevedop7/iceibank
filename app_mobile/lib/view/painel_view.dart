@@ -358,7 +358,7 @@ class _FormularioOperacaoState extends State<_FormularioOperacao> {
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<int>(
-              value: _conta,
+              initialValue: _conta,
               decoration: InputDecoration(
                 labelText: _tipo == TipoOperacao.transferencia ? 'Conta de origem' : 'Conta',
               ),

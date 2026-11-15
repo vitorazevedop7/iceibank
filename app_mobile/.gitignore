@@ -18,3 +18,8 @@ android/app/release/
 ios/Flutter/Generated.xcconfig
 ios/Pods/
 ios/.symlinks/
+# Gerado pelo `flutter create` em plataformas que nao usamos
+windows/
+linux/
+macos/
+web/

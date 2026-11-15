@@ -78,10 +78,10 @@ class LiderancaController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState estado) {
-    if (estado == AppLifecycleState.resumed) {
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
       _retomar();
-    } else if (estado == AppLifecycleState.paused) {
+    } else if (state == AppLifecycleState.paused) {
       _timer?.cancel();
     }
   }

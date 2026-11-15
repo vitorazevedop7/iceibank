@@ -35,39 +35,28 @@ lib/
 Pre-requisitos: Flutter SDK (`flutter doctor` sem erros criticos) e um emulador Android
 ou celular com depuracao USB. As 3 agencias precisam estar no ar (ver README da raiz).
 
-1. Gere as pastas de plataforma (elas nao vao para o Git; so o codigo Dart vai):
+1. **Android Studio e emulador** (necessario so para `flutter run`; `flutter test` roda sem):
+   instale o [Android Studio](https://developer.android.com/studio), abra-o uma vez para
+   baixar o Android SDK, crie um emulador em *Device Manager* e aceite as licencas:
 
-   ```bash
+   ```powershell
+   flutter doctor --android-licenses
+   ```
+
+2. Instale as dependencias, rode os testes e o app (com o emulador aberto):
+
+   ```powershell
    cd app_mobile
-   flutter create --org br.pucminas --project-name iceibank_app --platforms=android,ios .
-   ```
-
-   O `flutter create .` nao sobrescreve `lib/`, `test/` nem o `pubspec.yaml`.
-
-2. **Android: libere HTTP sem TLS.** As agencias falam `http://`, que o Android bloqueia por
-   padrao desde a versao 9. Em `android/app/src/main/AndroidManifest.xml`, acrescente a
-   permissao de internet e o atributo `usesCleartextTraffic` na tag `<application>`:
-
-   ```xml
-   <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-       <uses-permission android:name="android.permission.INTERNET"/>
-       <application
-           android:usesCleartextTraffic="true"
-           android:label="iceibank_app"
-           ...>
-   ```
-
-   (Sem isso o app abre, mas toda chamada falha como "sem conexao".)
-
-3. Instale as dependencias e rode:
-
-   ```bash
    flutter pub get
    flutter test
    flutter run
    ```
 
-4. Na tela de login, abra "Servidor" e confira o endereco:
+   A pasta `android/` ja vem no repositorio com `INTERNET` e `usesCleartextTraffic="true"` no
+   `AndroidManifest.xml`: as agencias falam `http://` sem TLS, que o Android 9+ bloqueia por
+   padrao. Sem isso, o app abriria, mas toda chamada falharia como "sem conexao".
+
+3. Na tela de login, abra "Servidor" e confira o endereco:
    - **emulador Android:** `10.0.2.2` (e o localhost do computador visto de dentro do emulador);
    - **simulador iOS:** `localhost`;
    - **celular fisico:** o IP do computador na rede local (ex.: `192.168.0.10`). As
