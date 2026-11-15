@@ -55,6 +55,15 @@ EXPIRACAO_TOKEN_MINUTOS = int(os.getenv("EXPIRACAO_TOKEN_MINUTOS", "15"))
 # URL AMQP do broker (CloudAMQP ou RabbitMQ local, ex.: amqp://localhost).
 RABBITMQ_URL = os.getenv("RABBITMQ_URL")
 
+# --- Sprint 3: eleicao de lider (Bully) --------------------------------------
+
+# Tempo maximo de espera por uma resposta de outra agencia (eleicao, anuncio de
+# coordenador e heartbeat). Passou desse tempo, a agencia e tratada como fora do ar.
+BULLY_TIMEOUT_MS = int(os.getenv("BULLY_TIMEOUT_MS", "1000"))
+
+# Intervalo entre duas verificacoes da lider (heartbeat).
+BULLY_INTERVALO_MS = int(os.getenv("BULLY_INTERVALO_MS", "3000"))
+
 
 def _hash(senha: str) -> str:
     return hashlib.sha256(senha.encode("utf-8")).hexdigest()

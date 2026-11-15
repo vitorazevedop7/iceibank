@@ -55,3 +55,21 @@ class ContaResponse(BaseModel):
     id: int
     nomeAluno: str
     saldo: float
+
+
+# --- Sprint 3: Bully ---------------------------------------------------------
+
+_VETOR = dict(
+    min_length=config.NUMERO_AGENCIAS,
+    max_length=config.NUMERO_AGENCIAS,
+)
+
+
+class MensagemEleicao(BaseModel):
+    origemId: int = Field(ge=0, lt=config.NUMERO_AGENCIAS)
+    vetorEnvio: list[int] = Field(**_VETOR)
+
+
+class MensagemCoordenador(BaseModel):
+    liderId: int = Field(ge=0, lt=config.NUMERO_AGENCIAS)
+    vetorEnvio: list[int] = Field(**_VETOR)

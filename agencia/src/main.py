@@ -5,6 +5,7 @@ agencias do ICEIBank. O estado (contas, relogio, log) e por processo - e disso q
 depende a ideia de particao.
 """
 
+import asyncio
 import os
 import sys
 from contextlib import asynccontextmanager
@@ -16,7 +17,7 @@ from fastapi.responses import JSONResponse
 from src import config
 from src.controllers import transferencias_controller
 from src.routes import router
-from src.services import Mensageria, RegistroEventos, RelogioVetorial
+from src.services import Mensageria, RegistroEventos, RelogioVetorial, ServicoBully
 
 
 def criar_app(id_agencia: int) -> FastAPI:
@@ -36,16 +37,28 @@ def criar_app(id_agencia: int) -> FastAPI:
 
         await mensageria.consumir(id_agencia, tratar_credito)
         print(f"[Agencia {id_agencia}] consumindo a fila fila-agencia-{id_agencia}", flush=True)
+
+        # Sprint 3: eleicao inicial + heartbeat. Roda em segundo plano porque o
+        # uvicorn so comeca a aceitar conexoes depois que este trecho chega ao yield.
+        bully = app.state.bully
+        tarefa_bully = asyncio.create_task(bully.iniciar())
+        print(
+            f"[Agencia {id_agencia}] Bully: heartbeat a cada {config.BULLY_INTERVALO_MS} ms, "
+            f"timeout {config.BULLY_TIMEOUT_MS} ms",
+            flush=True,
+        )
         yield
+        tarefa_bully.cancel()
+        await bully.encerrar()
         await mensageria.fechar()
 
     app = FastAPI(
         title=f"ICEIBank - Agencia {id_agencia}",
         description=(
-            "Sprint 2: API REST/MVC com relogio vetorial, mensageria via RabbitMQ, "
-            "particionamento de contas e autenticacao JWT."
+            "Sprint 3: API REST/MVC com relogio vetorial, mensageria via RabbitMQ, eleicao de lider (Bully), "
+            "sincronizacao offline-first, particionamento de contas e autenticacao JWT."
         ),
-        version="2.0.0",
+        version="3.0.0",
         lifespan=ciclo_de_vida,
     )
 
@@ -63,6 +76,14 @@ def criar_app(id_agencia: int) -> FastAPI:
     app.state.registro = RegistroEventos(f"agencia-{id_agencia}")
     app.state.contas = {}
     app.state.idempotencia = {}
+    app.state.bully = ServicoBully(
+        id_agencia,
+        config.AGENCIAS,
+        app.state.relogio,
+        app.state.registro,
+        timeout_ms=config.BULLY_TIMEOUT_MS,
+        intervalo_heartbeat_ms=config.BULLY_INTERVALO_MS,
+    )
 
     app.include_router(router)
 

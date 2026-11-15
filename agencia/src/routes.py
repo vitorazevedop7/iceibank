@@ -12,6 +12,8 @@ from src.controllers import transferencias_controller as transferencias
 from src.models import (
     CriarContaRequest,
     LoginRequest,
+    MensagemCoordenador,
+    MensagemEleicao,
     TokenResponse,
     TransferenciaRequest,
     ValorRequest,
@@ -87,6 +89,29 @@ async def rota_transferir(
     return await transferencias.transferir(
         dados, _estado(request), usuario, idempotency_key
     )
+
+
+# --- Sprint 3, Partes A e B: eleicao de lider (Bully) ------------------------
+#
+# Rotas entre agencias, sem JWT (ver RESPOSTAS.md, Sprint 3, Parte A, pergunta 3).
+
+
+@router.post("/bully/eleicao", tags=["bully"])
+async def rota_eleicao(dados: MensagemEleicao, request: Request):
+    await _estado(request).bully.receber_eleicao(dados.origemId, dados.vetorEnvio)
+    return {"ok": True, "idAgencia": _estado(request).id_agencia}
+
+
+@router.post("/bully/coordenador", tags=["bully"])
+async def rota_coordenador(dados: MensagemCoordenador, request: Request):
+    await _estado(request).bully.receber_coordenador(dados.liderId, dados.vetorEnvio)
+    return {"ok": True}
+
+
+@router.get("/bully/lider", tags=["bully"])
+async def rota_lider(request: Request):
+    estado = _estado(request)
+    return {"idAgencia": estado.id_agencia, "liderAtual": estado.bully.obter_lider_atual()}
 
 
 # --- Rota utilitaria (publica) ---------------------------------------------
