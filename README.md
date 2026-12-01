@@ -1,46 +1,54 @@
 # ICEIBank
 
-Banco simplificado dividido em agencias, usado como projeto pratico da disciplina de
-Sistemas Distribuidos (PUC Minas). O sistema evolui ao longo de 4 sprints no semestre,
-cada um partindo do codigo do anterior.
+> **In English:** a simplified bank split across 3 independent branch servers, built over four
+> sprints for the Distributed Systems course at PUC Minas. Each branch owns a partition of the
+> accounts. Cross-branch transfers travel through RabbitMQ (with a dead-letter queue) and accept an
+> `Idempotency-Key`, so a retried request never moves money twice. Every operation is stamped with a
+> logical clock (Lamport in sprint 1, vector clocks since sprint 2), the branches elect a leader
+> with the Bully algorithm, and a Flutter app keeps working offline and syncs back, rejecting
+> stale writes by comparing vector clocks. Stack: Python, FastAPI, RabbitMQ, React + TypeScript and
+> Flutter, with 30 pytest tests covering the vector clock, leader election and offline sync.
 
-| Sprint | Unidade | Tecnologia | Conceito de Sistemas Distribuidos |
+Banco simplificado dividido em agências, usado como projeto prático da disciplina de
+Sistemas Distribuídos (PUC Minas). O sistema evolui ao longo de 4 sprints no semestre,
+cada um partindo do código do anterior.
+
+| Sprint | Unidade | Tecnologia | Conceito de Sistemas Distribuídos |
 |--------|---------|-----------|------------------------------------|
-| 1 | U2 - Desenvolvimento Web | API REST / MVC | Relogio logico de Lamport |
-| 2 | U3 - Comunicacao indireta | Mensageria / Pub-Sub | Relogio vetorial |
-| 3 (atual) | U4 - Desenvolvimento Movel | App Flutter | Consenso (eleicao de lider) |
-| 4 | U5 - Computacao em Nuvem | Containers | Transacoes distribuidas (2PC/Saga) |
+| 1 | U2 - Desenvolvimento Web | API REST / MVC | Relógio lógico de Lamport |
+| 2 | U3 - Comunicação indireta | Mensageria / Pub-Sub | Relógio vetorial |
+| 3 (atual) | U4 - Desenvolvimento Móvel | App Flutter | Consenso (eleição de líder) |
+| 4 | U5 - Computação em Nuvem | Containers | Transações distribuídas (2PC/Saga) |
 
-Respostas as questoes e decisoes de design de cada sprint: [`RESPOSTAS.md`](RESPOSTAS.md).
+Respostas às questões e decisões de design de cada sprint: [`RESPOSTAS.md`](RESPOSTAS.md).
 
-## Video de apresentacao (Sprint 1)
+## Vídeo de apresentação (Sprint 1)
 
 **Link:** https://drive.google.com/file/d/1Dtzv3RyZx0dm33Ogu5a_OrFzn73XzvO4/view?usp=sharing
 
-## Video de apresentacao (Sprint 2)
+## Vídeo de apresentação (Sprint 2)
 
-<!-- COLE AQUI O LINK DO VIDEO (YouTube nao listado ou Google Drive com acesso liberado) -->
 **Link:** https://drive.google.com/file/d/1o0iDUWmXVWTNY_zbuLkg9JuUGPX5-Kyc/view?usp=sharing
 
-## Video de apresentacao (Sprint 3)
+## Vídeo de apresentação (Sprint 3)
 
 **Link:** https://drive.google.com/file/d/1Nv0f63_q6d98vEIBSkjeXeH-HFnOyD9O/view?usp=sharing
 
-Video sem narracao, com legendas explicando cada etapa (7,8 min).
+Vídeo sem narração, com legendas explicando cada etapa (7,8 min).
 
 ## Novidades do Sprint 3
 
-- **Eleicao de lider (Bully)** entre as 3 agencias (`agencia/src/services/bully.py`): ao subir,
-  cada agencia inicia uma eleicao; vence sempre a de maior id entre as ativas. Um heartbeat
-  (3 s) verifica a lider e dispara nova eleicao se ela parar de responder. A lider ainda e so
-  informativa: no Sprint 4 ela vai coordenar as transacoes distribuidas.
-- **Historico de liderancas** reconstruido a partir dos logs (`agencia/historico_lideranca.py`).
-- **Sincronizacao offline-first** (`POST /contas/{id}/sincronizar`): o app manda o vetor que
-  conhecia da agencia; se o vetor atual for diferente, a agencia recusa com 409 e devolve o
+- **Eleição de líder (Bully)** entre as 3 agências (`agencia/src/services/bully.py`): ao subir,
+  cada agência inicia uma eleição; vence sempre a de maior id entre as ativas. Um heartbeat
+  (3 s) verifica a líder e dispara nova eleição se ela parar de responder. A líder ainda é só
+  informativa: no Sprint 4 ela vai coordenar as transações distribuídas.
+- **Histórico de lideranças** reconstruído a partir dos logs (`agencia/historico_lideranca.py`).
+- **Sincronização offline-first** (`POST /contas/{id}/sincronizar`): o app manda o vetor que
+  conhecia da agência; se o vetor atual for diferente, a agência recusa com 409 e devolve o
   estado real da conta.
-- **App Flutter** (`app_mobile/`): login, saldo, deposito, saque, transferencia, painel da
-  lider em tempo real com indicador de agencias ativas, cache local, fila de pendentes e
-  sincronizacao automatica. Instrucoes em [`app_mobile/README.md`](app_mobile/README.md).
+- **App Flutter** (`app_mobile/`): login, saldo, depósito, saque, transferência, painel da
+  líder em tempo real com indicador de agências ativas, cache local, fila de pendentes e
+  sincronização automática. Instruções em [`app_mobile/README.md`](app_mobile/README.md).
 
 ```
 App Flutter ──REST──> Agencia 0 ─┐        GET /bully/lider (a cada 3 s, nas 3 agencias)
@@ -53,14 +61,14 @@ App Flutter ──REST──> Agencia 0 ─┐        GET /bully/lider (a cada 3
 
 ## Arquitetura (Sprint 2)
 
-Uma agencia e um servico REST independente. O mesmo codigo e executado 3 vezes com
-identidades diferentes (`AGENCIA_ID=0|1|2`), formando 3 agencias. As contas sao
-**particionadas** (nao replicadas) entre elas: a agencia responsavel por uma conta e
+Uma agência é um serviço REST independente. O mesmo código é executado 3 vezes com
+identidades diferentes (`AGENCIA_ID=0|1|2`), formando 3 agências. As contas são
+**particionadas** (não replicadas) entre elas: a agência responsável por uma conta é
 `id_conta % 3`.
 
-No Sprint 2, a transferencia entre agencias deixou de ser uma chamada REST direta. A agencia
-de origem debita localmente e **publica** o credito no RabbitMQ; a agencia de destino o
-**consome** de forma assincrona, mesmo que estivesse fora do ar no momento da publicacao.
+No Sprint 2, a transferência entre agências deixou de ser uma chamada REST direta. A agência
+de origem debita localmente e **publica** o crédito no RabbitMQ; a agência de destino o
+**consome** de forma assíncrona, mesmo que estivesse fora do ar no momento da publicação.
 
 ```
 POST /transferencias (Agencia 0)
@@ -74,20 +82,20 @@ POST /transferencias (Agencia 0)
 Credito que falha duas vezes  --x-dead-letter-exchange-->  iceibank.mortas -> fila-mortas
 ```
 
-Toda operacao e carimbada com o **relogio vetorial** (um contador por agencia) e registrada
-em um arquivo de eventos por agencia. Comparando os vetores, o `mesclar_logs.py` separa os
+Toda operação é carimbada com o **relógio vetorial** (um contador por agência) e registrada
+em um arquivo de eventos por agência. Comparando os vetores, o `mesclar_logs.py` separa os
 pares de eventos causalmente relacionados dos comprovadamente concorrentes.
 
 ## Stack
 
 - **Backend:** Python 3.12+ + FastAPI (escolha mantida do Sprint 1 ao Sprint 4)
-- **Comunicacao entre agencias:** RabbitMQ (CloudAMQP, plano Little Lemur) via `aio-pika`
-- **Relogio logico:** relogio vetorial
-- **Autenticacao:** JWT (HS256)
+- **Comunicação entre agências:** RabbitMQ (CloudAMQP, plano Little Lemur) via `aio-pika`
+- **Relógio lógico:** relógio vetorial
+- **Autenticação:** JWT (HS256)
 - **Frontend:** Vite + React + TypeScript
-- **Estado:** em memoria, por processo (sem banco de dados, por decisao do roteiro)
+- **Estado:** em memória, por processo (sem banco de dados, por decisão do roteiro)
 
-## Estrutura do repositorio
+## Estrutura do repositório
 
 ```
 iceibank/
@@ -121,8 +129,8 @@ iceibank/
 
 ### 1. RabbitMQ
 
-Crie uma instancia gratis no [CloudAMQP](https://www.cloudamqp.com/) (plano **Little Lemur**,
-que e RabbitMQ) e copie a **AMQP URL** do painel da instancia. Grave-a em `agencia/.env`:
+Crie uma instância grátis no [CloudAMQP](https://www.cloudamqp.com/) (plano **Little Lemur**,
+que é RabbitMQ) e copie a **AMQP URL** do painel da instância. Grave-a em `agencia/.env`:
 
 ```bash
 cd agencia
@@ -132,9 +140,9 @@ cp .env.example .env      # e edite a linha RABBITMQ_URL
 Alternativa local: `docker run -d -p 5672:5672 -p 15672:15672 rabbitmq:3-management` e
 `RABBITMQ_URL=amqp://guest:guest@localhost:5672/`.
 
-Nao e preciso criar exchange nem filas: cada agencia declara a topologia inteira ao subir.
+Não é preciso criar exchange nem filas: cada agência declara a topologia inteira ao subir.
 
-### 2. Backend - as 3 agencias
+### 2. Backend - as 3 agências
 
 ```bash
 cd agencia
@@ -143,7 +151,7 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Abra tres terminais:
+Abra três terminais:
 
 ```bash
 # Terminal 1
@@ -154,11 +162,11 @@ cd agencia && source venv/bin/activate && AGENCIA_ID=1 python -m src.main
 cd agencia && source venv/bin/activate && AGENCIA_ID=2 python -m src.main
 ```
 
-Cada agencia mostra `ouvindo na porta 400X` e `consumindo a fila fila-agencia-X`. Se precisar
-de portas exclusivas (maquina compartilhada de laboratorio), defina `OFFSET` com os dois
-ultimos digitos da matricula: `OFFSET=42 AGENCIA_ID=0 python -m src.main`.
+Cada agência mostra `ouvindo na porta 400X` e `consumindo a fila fila-agencia-X`. Se precisar
+de portas exclusivas (máquina compartilhada de laboratório), defina `OFFSET` com os dois
+últimos dígitos da matrícula: `OFFSET=42 AGENCIA_ID=0 python -m src.main`.
 
-Documentacao interativa da API (gerada pelo FastAPI): <http://localhost:4000/docs>
+Documentação interativa da API (gerada pelo FastAPI): <http://localhost:4000/docs>
 
 #### No Windows (PowerShell)
 
@@ -168,7 +176,7 @@ python -m venv venv
 .\venv\Scripts\pip install -r requirements.txt
 ```
 
-Tres terminais do PowerShell, um por agencia:
+Três terminais do PowerShell, um por agência:
 
 ```powershell
 cd agencia; $env:AGENCIA_ID=0; .\venv\Scripts\python -m src.main
@@ -183,7 +191,7 @@ cd agencia; $env:AGENCIA_ID=2; .\venv\Scripts\python -m src.main
 ```
 
 No PowerShell, prefira `127.0.0.1` a `localhost` nas consultas: no Windows, `localhost` tenta
-o IPv6 primeiro e cada chamada demora ~2 s a mais (por isso as agencias tambem se chamam
+o IPv6 primeiro e cada chamada demora ~2 s a mais (por isso as agências também se chamam
 por `127.0.0.1`; ver `HOST_AGENCIAS` em `config.py`).
 
 ### 3. Frontend
@@ -195,20 +203,20 @@ npm run dev
 ```
 
 Abre em <http://localhost:5173>. O seletor "porta de entrada" no topo escolhe com qual
-das 3 agencias a tela vai falar.
+das 3 agências a tela vai falar.
 
-### Usuarios de teste
+### Usuários de teste
 
-| Usuario | Senha | Contas | Agencia de cada conta |
+| Usuário | Senha | Contas | Agência de cada conta |
 |---------|-------|--------|------------------------|
-| `ana`   | `senha123` | 0, 3 | Agencia 0, Agencia 0 |
-| `bruno` | `senha123` | 1, 4 | Agencia 1, Agencia 1 |
-| `carla` | `senha123` | 2, 5 | Agencia 2, Agencia 2 |
+| `ana`   | `senha123` | 0, 3 | Agência 0, Agência 0 |
+| `bruno` | `senha123` | 1, 4 | Agência 1, Agência 1 |
+| `carla` | `senha123` | 2, 5 | Agência 2, Agência 2 |
 
 ### Linha do tempo causal
 
-Depois de gerar operacoes, lista os eventos das 3 agencias, os pares concorrentes e o par
-causal envio -> credito de cada transferencia:
+Depois de gerar operações, lista os eventos das 3 agências, os pares concorrentes e o par
+causal envio -> crédito de cada transferência:
 
 ```bash
 cd agencia && python mesclar_logs.py          # ate 20 pares concorrentes
@@ -222,9 +230,9 @@ cd agencia && python mensagens_mortas.py                # lista, sem remover
 cd agencia && python mensagens_mortas.py --reprocessar  # devolve para a fila de origem
 ```
 
-### Eleicao de lider (Sprint 3)
+### Eleição de líder (Sprint 3)
 
-Com as 3 agencias no ar, consulte quem cada uma considera lider:
+Com as 3 agências no ar, consulte quem cada uma considera líder:
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:4000/bully/lider
@@ -232,13 +240,13 @@ Invoke-RestMethod http://127.0.0.1:4001/bully/lider
 Invoke-RestMethod http://127.0.0.1:4002/bully/lider
 ```
 
-O heartbeat e o timeout sao configuraveis por variavel de ambiente (padrao 3000 ms e 1000 ms):
+O heartbeat e o timeout são configuráveis por variável de ambiente (padrão 3000 ms e 1000 ms):
 
 ```powershell
 $env:BULLY_INTERVALO_MS=2000; $env:BULLY_TIMEOUT_MS=800; $env:AGENCIA_ID=0; .\venv\Scripts\python -m src.main
 ```
 
-Historico de liderancas reconstruido dos logs (apague `data/*.jsonl` antes de uma demo limpa):
+Histórico de lideranças reconstruído dos logs (apague `data/*.jsonl` antes de uma demo limpa):
 
 ```bash
 cd agencia && python historico_lideranca.py
@@ -251,17 +259,17 @@ Ver [`app_mobile/README.md`](app_mobile/README.md).
 
 ### Testes
 
-Relogio vetorial, algoritmo de Bully (3 agencias simuladas em memoria) e endpoint de
-sincronizacao:
+Relógio vetorial, algoritmo de Bully (3 agências simuladas em memória) e endpoint de
+sincronização:
 
 ```bash
 cd agencia && python -m pytest tests/ -v
 ```
 
-### Evidencias automaticas (macOS)
+### Evidências automáticas (macOS)
 
-`agencia/capturar-evidencias-sprint2.sh` sobe as agencias, executa o cenario e tira o print
-da tela inteira em `evidencias/sprint2/`, com a data visivel:
+`agencia/capturar-evidencias-sprint2.sh` sobe as agências, executa o cenário e tira o print
+da tela inteira em `evidencias/sprint2/`, com a data visível:
 
 ```bash
 cd agencia && source venv/bin/activate
@@ -270,10 +278,10 @@ cd agencia && source venv/bin/activate
 ./capturar-evidencias-sprint2.sh dead-letter      # funcionalidade-adicional.png
 ```
 
-### Evidencias automaticas do Sprint 3 (Windows)
+### Evidências automáticas do Sprint 3 (Windows)
 
 `agencia/capturar-evidencias-sprint3.ps1` faz o mesmo no Windows para os 4 prints de backend
-(os do app sao feitos no emulador). Maximize a janela do PowerShell antes:
+(os do app são feitos no emulador). Maximize a janela do PowerShell antes:
 
 ```powershell
 cd agencia
@@ -283,38 +291,38 @@ powershell -ExecutionPolicy Bypass -File .\capturar-evidencias-sprint3.ps1 histo
 powershell -ExecutionPolicy Bypass -File .\capturar-evidencias-sprint3.ps1 conflito    # conflito-sincronizacao.png
 ```
 
-No macOS, `agencia/capturar-evidencias-sprint3.sh` tem os mesmos cenarios.
+No macOS, `agencia/capturar-evidencias-sprint3.sh` tem os mesmos cenários.
 
-`agencia/demonstracao.sh` e `agencia/capturar-evidencias.sh` sao os roteiros do Sprint 1 e
-foram mantidos como historico (ainda usam a rota `creditar-remoto`, que nao existe mais).
+`agencia/demonstracao.sh` e `agencia/capturar-evidencias.sh` são os roteiros do Sprint 1 e
+foram mantidos como histórico (ainda usam a rota `creditar-remoto`, que não existe mais).
 
 ## Endpoints
 
-| Metodo | Rota | Protecao | Descricao |
+| Método | Rota | Proteção | Descrição |
 |--------|------|----------|-----------|
-| POST | `/auth/login` | publica | Autentica e devolve o JWT |
-| POST | `/contas` | token de usuario | Cria conta (recusa conta de outra agencia) |
-| GET | `/contas/{id}` | token de usuario | Consulta saldo |
-| POST | `/contas/{id}/depositar` | token de usuario | Deposito |
-| POST | `/contas/{id}/sacar` | token de usuario | Saque |
-| POST | `/transferencias` | token de usuario | Local, ou publicacao no RabbitMQ se o destino for outra agencia. Aceita `Idempotency-Key` |
-| GET | `/status` | publica | Identidade da agencia, relogio vetorial atual e contas sob sua guarda |
-| POST | `/contas/{id}/sincronizar` | token de usuario | Sprint 3: aplica operacao feita offline (`DEPOSITO`, `SAQUE`, `TRANSFERENCIA`) se `vetorConhecido` == vetor atual; senao 409. Aceita `Idempotency-Key` |
-| POST | `/bully/eleicao` | entre agencias | Sprint 3: mensagem de eleicao (`origemId`, `vetorEnvio`); o 200 e o "OK" |
-| POST | `/bully/coordenador` | entre agencias | Sprint 3: anuncio da nova lider (`liderId`, `vetorEnvio`) |
-| GET | `/bully/lider` | publica | Sprint 3: `{idAgencia, liderAtual}`; usada pelo heartbeat e pelo app |
+| POST | `/auth/login` | pública | Autentica e devolve o JWT |
+| POST | `/contas` | token de usuário | Cria conta (recusa conta de outra agência) |
+| GET | `/contas/{id}` | token de usuário | Consulta saldo |
+| POST | `/contas/{id}/depositar` | token de usuário | Depósito |
+| POST | `/contas/{id}/sacar` | token de usuário | Saque |
+| POST | `/transferencias` | token de usuário | Local, ou publicação no RabbitMQ se o destino for outra agência. Aceita `Idempotency-Key` |
+| GET | `/status` | pública | Identidade da agência, relógio vetorial atual e contas sob sua guarda |
+| POST | `/contas/{id}/sincronizar` | token de usuário | Sprint 3: aplica operação feita offline (`DEPOSITO`, `SAQUE`, `TRANSFERENCIA`) se `vetorConhecido` == vetor atual; senão 409. Aceita `Idempotency-Key` |
+| POST | `/bully/eleicao` | entre agências | Sprint 3: mensagem de eleição (`origemId`, `vetorEnvio`); o 200 é o "OK" |
+| POST | `/bully/coordenador` | entre agências | Sprint 3: anúncio da nova líder (`liderId`, `vetorEnvio`) |
+| GET | `/bully/lider` | pública | Sprint 3: `{idAgencia, liderAtual}`; usada pelo heartbeat e pelo app |
 
-`GET /contas/{id}` passou a devolver tambem `vetorAtual` (o vetor da agencia no momento da
-leitura), que o app guarda para a sincronizacao offline.
+`GET /contas/{id}` passou a devolver também `vetorAtual` (o vetor da agência no momento da
+leitura), que o app guarda para a sincronização offline.
 
-A rota interna `/contas/{id}/creditar-remoto` do Sprint 1 foi removida: o credito remoto
+A rota interna `/contas/{id}/creditar-remoto` do Sprint 1 foi removida: o crédito remoto
 agora chega pela fila.
 
-## Limitacoes conhecidas (intencionais neste sprint)
+## Limitações conhecidas (intencionais neste sprint)
 
-- **Resposta 200 = publicada, nao creditada.** O credito entre agencias e aplicado de forma
-  assincrona; a origem nao recebe confirmacao.
-- **Estado em memoria.** Se a agencia de destino reiniciar, as contas somem; a mensagem chega
-  mas nao encontra a conta. Com a dead-letter, o credito fica na `fila-mortas` para ser
-  reprocessado, mas o debito na origem nao e desfeito automaticamente. Garantir atomicidade
-  entre as agencias e o objetivo do Sprint 4 (2PC ou Saga).
+- **Resposta 200 = publicada, não creditada.** O crédito entre agências é aplicado de forma
+  assíncrona; a origem não recebe confirmação.
+- **Estado em memória.** Se a agência de destino reiniciar, as contas somem; a mensagem chega
+  mas não encontra a conta. Com a dead-letter, o crédito fica na `fila-mortas` para ser
+  reprocessado, mas o débito na origem não é desfeito automaticamente. Garantir atomicidade
+  entre as agências e o objetivo do Sprint 4 (2PC ou Saga).
