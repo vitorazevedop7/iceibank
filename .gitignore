@@ -20,3 +20,7 @@ Thumbs.db
 desktop.ini
 agencia/.logs-execucao/
 frontend/tsconfig.tsbuildinfo
+
+# Sprint 4: segredos (TOKEN_INTERNO, token do LocalStack), estado de teste e arquivos gerados
+agencia/data/
+serverless/build/
