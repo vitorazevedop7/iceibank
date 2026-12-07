@@ -18,6 +18,7 @@ from src import config
 from src.controllers import transferencias_controller
 from src.routes import router
 from src.services import Mensageria, RegistroEventos, RelogioVetorial, ServicoBully
+from src.services.armazenamento import EstadoDuravel
 
 
 def criar_app(id_agencia: int) -> FastAPI:
@@ -26,17 +27,27 @@ def criar_app(id_agencia: int) -> FastAPI:
         # Conecta ao RabbitMQ, declara a topologia e comeca a consumir a fila desta
         # agencia antes de aceitar a primeira requisicao HTTP. O consumidor roda no
         # mesmo event loop do uvicorn.
-        mensageria = Mensageria(config.RABBITMQ_URL, config.NUMERO_AGENCIAS)
-        await mensageria.conectar()
+        # Sprint 4: a transferencia entre agencias passou a usar 2PC, e o RabbitMQ
+        # deixou de ser obrigatorio. Se RABBITMQ_URL estiver definida, o consumidor
+        # do Sprint 2 continua no ar para escoar creditos antigos da fila (e a
+        # dead-letter queue continua valendo); sem ela, a agencia sobe sem broker.
+        mensageria = None
+        if config.RABBITMQ_URL:
+            try:
+                mensageria = Mensageria(config.RABBITMQ_URL, config.NUMERO_AGENCIAS)
+                await mensageria.conectar()
+
+                async def tratar_credito(corpo: dict, reentrega: bool) -> None:
+                    await transferencias_controller.processar_credito_remoto(
+                        corpo, app.state, reentrega
+                    )
+
+                await mensageria.consumir(id_agencia, tratar_credito)
+                print(f"[Agencia {id_agencia}] consumindo a fila fila-agencia-{id_agencia}", flush=True)
+            except Exception as erro:
+                mensageria = None
+                print(f"[Agencia {id_agencia}] RabbitMQ indisponivel ({erro!r}); seguindo sem ele", flush=True)
         app.state.mensageria = mensageria
-
-        async def tratar_credito(corpo: dict, reentrega: bool) -> None:
-            await transferencias_controller.processar_credito_remoto(
-                corpo, app.state, reentrega
-            )
-
-        await mensageria.consumir(id_agencia, tratar_credito)
-        print(f"[Agencia {id_agencia}] consumindo a fila fila-agencia-{id_agencia}", flush=True)
 
         # Sprint 3: eleicao inicial + heartbeat. Roda em segundo plano porque o
         # uvicorn so comeca a aceitar conexoes depois que este trecho chega ao yield.
@@ -50,7 +61,8 @@ def criar_app(id_agencia: int) -> FastAPI:
         yield
         tarefa_bully.cancel()
         await bully.encerrar()
-        await mensageria.fechar()
+        if mensageria is not None:
+            await mensageria.fechar()
 
     app = FastAPI(
         title=f"ICEIBank - Agencia {id_agencia}",
@@ -74,7 +86,11 @@ def criar_app(id_agencia: int) -> FastAPI:
     app.state.id_agencia = id_agencia
     app.state.relogio = RelogioVetorial(id_agencia, config.NUMERO_AGENCIAS)
     app.state.registro = RegistroEventos(f"agencia-{id_agencia}")
-    app.state.contas = {}
+    # Sprint 4: contas, reservas e transacoes vivem no estado duravel (disco).
+    # app.state.contas aponta para o MESMO dicionario, entao o codigo dos sprints
+    # anteriores continua funcionando; quem altera saldo chama persistencia.salvar().
+    app.state.persistencia = EstadoDuravel(id_agencia)
+    app.state.contas = app.state.persistencia.contas
     app.state.idempotencia = {}
     app.state.bully = ServicoBully(
         id_agencia,
@@ -94,10 +110,10 @@ def criar_app(id_agencia: int) -> FastAPI:
     return app
 
 
-if not config.RABBITMQ_URL:
+if not config.TOKEN_INTERNO:
     print(
-        "Defina RABBITMQ_URL (no arquivo agencia/.env ou no terminal) com a URL AMQP "
-        "do seu broker antes de iniciar. Ex.: amqps://usuario:senha@host/vhost",
+        "Defina TOKEN_INTERNO (segredo compartilhado entre as agencias), no arquivo "
+        "agencia/.env, no terminal ou no .env do docker compose.",
         file=sys.stderr,
     )
     sys.exit(1)

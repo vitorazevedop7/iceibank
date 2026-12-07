@@ -269,6 +269,7 @@ async def processar_credito_remoto(corpo: dict, estado, reentrega: bool = False)
         raise CreditoNaoAplicado(f"conta {mensagem.idConta} nao encontrada")
 
     conta.saldo += mensagem.valor
+    estado.persistencia.salvar()
     estado.registro.registrar(
         "TRANSFERENCIA_CREDITO_REMOTO", ts, {**detalhes, "novoSaldo": conta.saldo}
     )

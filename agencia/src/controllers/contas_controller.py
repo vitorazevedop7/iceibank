@@ -18,6 +18,7 @@ from src.models import (
     ValorRequest,
 )
 from src.services.relogio_vetorial import IGUAIS, comparar_vetores
+from src.services.saldo import saldo_disponivel
 
 
 def _conta_ou_404(estado, id_conta: int) -> Conta:
@@ -50,10 +51,11 @@ async def criar_conta(dados: CriarContaRequest, estado, usuario: dict) -> dict:
             detail={"erro": f"Conta {dados.id} ja existe."},
         )
 
-    ts = await estado.relogio.evento_local()
     estado.contas[dados.id] = Conta(
         id=dados.id, nome_aluno=dados.nomeAluno, saldo=dados.saldoInicial
     )
+    estado.persistencia.salvar()
+    ts = await estado.relogio.evento_local()
     estado.registro.registrar(
         "CRIAR_CONTA",
         ts,
@@ -74,8 +76,9 @@ async def depositar(id_conta: int, dados: ValorRequest, estado, usuario: dict) -
     exigir_dono_da_conta(usuario, id_conta)
     conta = _conta_ou_404(estado, id_conta)
 
-    ts = await estado.relogio.evento_local()
     conta.saldo += dados.valor
+    estado.persistencia.salvar()
+    ts = await estado.relogio.evento_local()
     estado.registro.registrar(
         "DEPOSITO", ts, {"id": id_conta, "valor": dados.valor, "novoSaldo": conta.saldo}
     )
@@ -86,17 +89,22 @@ async def sacar(id_conta: int, dados: ValorRequest, estado, usuario: dict) -> di
     exigir_dono_da_conta(usuario, id_conta)
     conta = _conta_ou_404(estado, id_conta)
 
-    if conta.saldo < dados.valor:
+    # Sprint 4: o que pode ser sacado e o saldo DISPONIVEL. O valor reservado por
+    # uma transacao 2PC em andamento (ou "em duvida") continua no saldo, mas esta
+    # prometido ao coordenador e nao pode ser gasto.
+    if saldo_disponivel(conta) < dados.valor:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={
-                "erro": f"Saldo insuficiente. Saldo atual: {conta.saldo}, "
+                "erro": f"Saldo insuficiente. Disponivel: {saldo_disponivel(conta)} "
+                f"(saldo {conta.saldo}, reservado {conta.reservado}), "
                 f"valor solicitado: {dados.valor}."
             },
         )
 
     # Debito antes do await: nenhum ponto de suspensao entre checagem e debito.
     conta.saldo -= dados.valor
+    estado.persistencia.salvar()
     ts = await estado.relogio.evento_local()
     estado.registro.registrar(
         "SAQUE", ts, {"id": id_conta, "valor": dados.valor, "novoSaldo": conta.saldo}
@@ -198,16 +206,17 @@ async def sincronizar_operacao_pendente(
             vetor_final = resultado_transferencia["timestampVetorial"]
             extra = {"transferencia": resultado_transferencia}
         else:
-            if dados.tipo == "SAQUE" and conta.saldo < dados.valor:
+            if dados.tipo == "SAQUE" and saldo_disponivel(conta) < dados.valor:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail={
-                        "erro": f"Saldo insuficiente. Saldo atual: {conta.saldo}, "
+                        "erro": f"Saldo insuficiente. Disponivel: {saldo_disponivel(conta)}, "
                         f"valor solicitado: {dados.valor}.",
                         "contaAtual": conta.para_dict(),
                     },
                 )
             conta.saldo += dados.valor if dados.tipo == "DEPOSITO" else -dados.valor
+            estado.persistencia.salvar()
             vetor_final = await estado.relogio.evento_local()
             extra = {}
     except Exception:
