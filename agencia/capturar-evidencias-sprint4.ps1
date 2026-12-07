@@ -354,6 +354,7 @@ try {
             Capturar 'localstack-saude.png'
 
             Etapa 'Parte F - comprovantes gerados pela Lambda no S3 e no DynamoDB'
+            $antes = [int]((Compose exec localstack awslocal dynamodb scan --table-name comprovantes --select COUNT --query Count --output text) | Select-Object -Last 1)
             $ok = Transferir 0 1 25 0
             $txOk = ($ok.Corpo | ConvertFrom-Json).txId
             $ab = Transferir 0 1 999999 0
@@ -361,7 +362,7 @@ try {
             Aviso '   ... aguardando a Lambda (a primeira execucao prepara o ambiente e demora)'
             for ($i = 0; $i -lt 90; $i++) {
                 $n = Compose exec localstack awslocal dynamodb scan --table-name comprovantes --select COUNT --query Count --output text
-                if ([int]($n | Select-Object -Last 1) -ge 2) { break }
+                if ([int]($n | Select-Object -Last 1) -ge $antes + 2) { break }
                 Start-Sleep -Seconds 2
             }
             Write-Host '   PS> docker compose exec localstack awslocal s3 ls s3://iceibank-comprovantes/comprovantes/'
