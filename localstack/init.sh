@@ -1,7 +1,7 @@
 #!/bin/sh
 # Cria, dentro do LocalStack, os recursos "AWS" do ICEIBank (Sprint 4, Parte F):
-# topico SNS, fila SQS, inscricao, bucket S3, tabela DynamoDB, papel IAM, as duas
-# funcoes Lambda, a ligacao fila -> Lambda e o API Gateway da consulta.
+# fila SQS, bucket S3, tabela DynamoDB, papel IAM, as duas funcoes Lambda, a ligacao
+# fila -> Lambda, o API Gateway da consulta e, por ultimo, o topico SNS com a inscricao.
 #
 # O LocalStack nao guarda estado entre reinicios. Este script e montado em
 # /etc/localstack/init/ready.d, entao RODA SOZINHO toda vez que o LocalStack fica
@@ -12,7 +12,9 @@ CONTA=000000000000
 REGIAO=us-east-1
 API_ID=iceibank   # id fixo do API Gateway (tag _custom_id_ do LocalStack)
 
-if awslocal lambda get-function --function-name gerar-comprovante >/dev/null 2>&1; then
+# O topico e o ultimo recurso criado: se ele existe, todo o resto ja existe.
+if awslocal sns get-topic-attributes \
+     --topic-arn arn:aws:sns:$REGIAO:$CONTA:iceibank-transferencias-concluidas >/dev/null 2>&1; then
   echo "Recursos do ICEIBank ja existem; nada a fazer."
   exit 0
 fi
@@ -24,14 +26,8 @@ for f in gerar-comprovante consultar-comprovante; do
     /tmp/iceibank/$f.zip /serverless/$f/handler.py
 done
 
-echo "Criando topico SNS, fila SQS e a inscricao entre eles..."
-awslocal sns create-topic --name iceibank-transferencias-concluidas >/dev/null
+echo "Criando a fila SQS..."
 awslocal sqs create-queue --queue-name comprovantes >/dev/null
-awslocal sns subscribe \
-  --topic-arn arn:aws:sns:$REGIAO:$CONTA:iceibank-transferencias-concluidas \
-  --protocol sqs \
-  --notification-endpoint arn:aws:sqs:$REGIAO:$CONTA:comprovantes \
-  --attributes RawMessageDelivery=true >/dev/null
 
 echo "Criando bucket S3 e tabela DynamoDB..."
 awslocal s3 mb s3://iceibank-comprovantes >/dev/null
@@ -79,6 +75,22 @@ awslocal lambda add-permission --function-name consultar-comprovante \
   --statement-id apigateway --action lambda:InvokeFunction --principal apigateway.amazonaws.com \
   --source-arn "arn:aws:execute-api:$REGIAO:$CONTA:$API_ID/*/GET/comprovantes/*" >/dev/null
 awslocal apigateway create-deployment --rest-api-id $API_ID --stage-name prod >/dev/null
+
+# Topico e inscricao por ULTIMO, numa unica execucao (milissegundos entre os dois).
+# Se o topico existisse antes da inscricao, uma agencia que esta republicando pelo
+# outbox teria o Publish aceito (200) por um topico sem assinantes, e o evento se
+# perderia. Foi o que aconteceu num teste com awslocal, em que o create-topic e o
+# subscribe ficavam ~4 s separados. O Python do proprio LocalStack ja tem o boto3.
+echo "Criando o topico SNS e a inscricao da fila..."
+/opt/code/localstack/.venv/bin/python - <<'PY'
+import boto3
+sns = boto3.client("sns", endpoint_url="http://localhost:4566", region_name="us-east-1",
+                   aws_access_key_id="test", aws_secret_access_key="test")
+arn = sns.create_topic(Name="iceibank-transferencias-concluidas")["TopicArn"]
+sns.subscribe(TopicArn=arn, Protocol="sqs",
+              Endpoint="arn:aws:sqs:us-east-1:000000000000:comprovantes",
+              Attributes={"RawMessageDelivery": "true"})
+PY
 
 echo "Pronto. Consulta de comprovante:"
 echo "  http://localhost:4566/_aws/execute-api/$API_ID/prod/comprovantes/<txId>"
