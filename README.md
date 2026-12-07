@@ -2,12 +2,15 @@
 
 > **In English:** a simplified bank split across 3 independent branch servers, built over four
 > sprints for the Distributed Systems course at PUC Minas. Each branch owns a partition of the
-> accounts. Cross-branch transfers travel through RabbitMQ (with a dead-letter queue) and accept an
-> `Idempotency-Key`, so a retried request never moves money twice. Every operation is stamped with a
-> logical clock (Lamport in sprint 1, vector clocks since sprint 2), the branches elect a leader
-> with the Bully algorithm, and a Flutter app keeps working offline and syncs back, rejecting
-> stale writes by comparing vector clocks. Stack: Python, FastAPI, RabbitMQ, React + TypeScript and
-> Flutter, with 30 pytest tests covering the vector clock, leader election and offline sync.
+> accounts. Since sprint 4, every transfer is a distributed transaction (two-phase commit)
+> coordinated by the elected leader, with durable state, crash recovery and fault-injection tests;
+> the branches run as Docker containers next to a serverless receipt pipeline (SNS, SQS, Lambda,
+> S3, DynamoDB, API Gateway) emulated with LocalStack. Transfers accept an `Idempotency-Key`, so a
+> retried request never moves money twice. Every operation is stamped with a logical clock
+> (Lamport in sprint 1, vector clocks since sprint 2), the branches elect a leader with the Bully
+> algorithm, and a Flutter app keeps working offline and syncs back, rejecting stale writes by
+> comparing vector clocks. Stack: Python, FastAPI, Docker, LocalStack, React + TypeScript and
+> Flutter, with 40 pytest tests covering the vector clock, leader election, offline sync and 2PC.
 
 Banco simplificado dividido em agências, usado como projeto prático da disciplina de
 Sistemas Distribuídos (PUC Minas). O sistema evolui ao longo de 4 sprints no semestre,
@@ -17,8 +20,8 @@ cada um partindo do código do anterior.
 |--------|---------|-----------|------------------------------------|
 | 1 | U2 - Desenvolvimento Web | API REST / MVC | Relógio lógico de Lamport |
 | 2 | U3 - Comunicação indireta | Mensageria / Pub-Sub | Relógio vetorial |
-| 3 (atual) | U4 - Desenvolvimento Móvel | App Flutter | Consenso (eleição de líder) |
-| 4 | U5 - Computação em Nuvem | Containers | Transações distribuídas (2PC/Saga) |
+| 3 | U4 - Desenvolvimento Móvel | App Flutter | Consenso (eleição de líder) |
+| 4 (atual) | U5 - Computação em Nuvem | Containers | Transações distribuídas (2PC/Saga) |
 
 Respostas às questões e decisões de design de cada sprint: [`RESPOSTAS.md`](RESPOSTAS.md).
 
@@ -35,6 +38,60 @@ Respostas às questões e decisões de design de cada sprint: [`RESPOSTAS.md`](R
 **Link:** https://drive.google.com/file/d/1Nv0f63_q6d98vEIBSkjeXeH-HFnOyD9O/view?usp=sharing
 
 Vídeo sem narração, com legendas explicando cada etapa (7,8 min).
+
+## Novidades do Sprint 4
+
+- **Two-Phase Commit** em toda transferência: a líder do Bully coordena
+  (`agencia/src/services/coordenador.py`) e as agências da conta de origem (DÉBITO) e de destino
+  (CRÉDITO) participam (`participante.py`). Voto SIM reserva o valor e é gravado em disco antes da
+  resposta; a decisão também. Reentrega periódica da decisão, consulta de quem está em dúvida e
+  aborto presumido na recuperação. Fim do defeito do Sprint 2 em que o débito acontecia sem o crédito.
+- **Estado durável** (`services/armazenamento.py`): contas, reservas e transações num único JSON
+  por agência, gravado de forma atômica (temporário + `fsync` + `os.replace`).
+- **Containers**: as 3 agências no `docker-compose.yml`, cada uma com seu volume e
+  `restart: on-failure`. O RabbitMQ passou a ser opcional.
+- **Rotas internas** (`/bully/*` e `/2pc/*`) exigem o cabeçalho `x-token-interno`;
+  `GET /bully/lider` continua público para o app.
+- **Injeção de falhas** reproduzível (`FALHA_2PC_<id>`) e `agencia/transacoes.py`, que mostra o
+  estado das transações em cada agência e confere o invariante (soma dos saldos, reservas).
+- **Nuvem local (LocalStack)**: a coordenadora publica o resultado no SNS; SQS → Lambda
+  `gerar-comprovante` grava o comprovante no S3 e no DynamoDB; Lambda `consultar-comprovante`
+  atrás do API Gateway (`GET /comprovantes/{txId}`). Funcionalidade adicional: **outbox**, para
+  nenhum comprovante se perder se a nuvem estiver fora do ar ou a coordenadora cair.
+
+```
+cliente -> qualquer agencia -> lider (Bully) coordena o 2PC
+                                 |  fase 1: /2pc/preparar  -> agencia do debito / do credito
+                                 |  decisao gravada em disco (outbox: evento pendente junto)
+                                 |  fase 2: /2pc/decidir   -> idem (reentrega ate confirmar)
+                                 v (fora do caminho critico)
+                          SNS -> SQS -> Lambda gerar-comprovante -> S3 + DynamoDB
+cliente <- API Gateway <- Lambda consultar-comprovante <-------------------'
+```
+
+### Como executar (Sprint 4, Docker)
+
+Pré-requisito: Docker Desktop. Na raiz do repositório:
+
+```powershell
+Copy-Item .env.example .env     # edite TOKEN_INTERNO (e, para a nuvem, LOCALSTACK_AUTH_TOKEN)
+docker compose up --build -d    # agencias 0, 1 e 2 em http://localhost:4000..4002
+docker compose --profile nuvem up --build -d   # + LocalStack (o init.sh cria os recursos sozinho)
+```
+
+Comprovante de uma transferência (com o `txId` devolvido por `POST /transferencias`):
+`http://localhost:4566/_aws/execute-api/iceibank/prod/comprovantes/<txId>`.
+
+Estado das transações: `cd agencia; python transacoes.py` (lê o `TOKEN_INTERNO` do `.env`).
+Testes: `cd agencia; python -m pytest tests/ -v`. Prints das evidências:
+`agencia/capturar-evidencias-sprint4.ps1` (cenários `base`, `2pc`, `participante`,
+`coordenador`, `commit-apos-queda`, `bloqueio` e `nuvem`).
+
+Para derrubar uma agência num ponto exato do protocolo (Parte D):
+
+```powershell
+docker compose down; $env:FALHA_2PC_2 = "coordenador-antes-de-decidir"; docker compose up -d
+```
 
 ## Novidades do Sprint 3
 
@@ -89,11 +146,12 @@ pares de eventos causalmente relacionados dos comprovadamente concorrentes.
 ## Stack
 
 - **Backend:** Python 3.12+ + FastAPI (escolha mantida do Sprint 1 ao Sprint 4)
-- **Comunicação entre agências:** RabbitMQ (CloudAMQP, plano Little Lemur) via `aio-pika`
+- **Comunicação entre agências:** HTTP + 2PC (Sprint 4); RabbitMQ (CloudAMQP, plano Little Lemur) via `aio-pika`
 - **Relógio lógico:** relógio vetorial
 - **Autenticação:** JWT (HS256)
 - **Frontend:** Vite + React + TypeScript
-- **Estado:** em memória, por processo (sem banco de dados, por decisão do roteiro)
+- **Estado:** desde o Sprint 4, um arquivo JSON por agência, gravado de forma atômica num volume Docker
+- **Containers e nuvem:** Docker Compose; LocalStack (SNS, SQS, Lambda, S3, DynamoDB, API Gateway)
 
 ## Estrutura do repositório
 
