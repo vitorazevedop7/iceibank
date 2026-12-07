@@ -1,8 +1,9 @@
 """Sprint 4, Parte F - publica na nuvem (SNS) o resultado de cada transferencia.
 
-A coordenadora chama publicar_decisao() logo depois de GRAVAR a decisao. E uma
-notificacao "melhor esforco", FORA do caminho critico do 2PC: a publicacao roda em
-segundo plano, com timeout curto, e uma falha so e registrada no log. Se a nuvem
+A coordenadora chama publicar() em segundo plano logo depois de GRAVAR a decisao
+(e de novo, pelo outbox, enquanto o evento nao for confirmado - ver
+coordenador.py). E uma notificacao FORA do caminho critico do 2PC: timeout curto,
+e uma falha so e registrada no log. Se a nuvem
 estiver fora do ar, a transferencia conclui do mesmo jeito; so o comprovante deixa
 de ser gerado.
 
@@ -55,19 +56,10 @@ class EventosNuvem:
         self.registro = registro
         self.topico = topico
         self._cliente = _criar_cliente() if topico else None
-        self._tarefas: set[asyncio.Task] = set()
 
     @property
     def ativo(self) -> bool:
         return self._cliente is not None
-
-    def publicar_decisao(self, coord: dict) -> None:
-        """Dispara a publicacao em segundo plano e volta na hora."""
-        if not self.ativo:
-            return
-        tarefa = asyncio.create_task(self.publicar(coord))
-        self._tarefas.add(tarefa)
-        tarefa.add_done_callback(self._tarefas.discard)
 
     async def publicar(self, coord: dict) -> bool:
         evento = montar_evento(coord, self.id_agencia)

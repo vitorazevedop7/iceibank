@@ -55,6 +55,9 @@ TOKEN_INTERNO = os.getenv("TOKEN_INTERNO", "")
 TIMEOUT_2PC_MS = int(os.getenv("TIMEOUT_2PC_MS", "2000"))
 INTERVALO_REENTREGA_MS = int(os.getenv("INTERVALO_REENTREGA_MS", "3000"))
 INTERVALO_RESOLUCAO_MS = int(os.getenv("INTERVALO_RESOLUCAO_MS", "3000"))
+# Outbox (funcionalidade adicional): de quanto em quanto tempo a coordenadora tenta
+# publicar de novo os eventos de comprovante que ainda nao chegaram ao SNS.
+INTERVALO_OUTBOX_MS = int(os.getenv("INTERVALO_OUTBOX_MS", "5000"))
 
 
 def agencia_responsavel(id_conta: int) -> int:

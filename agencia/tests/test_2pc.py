@@ -208,3 +208,47 @@ def test_estado_sobrevive_ao_reinicio(tmp_path):
     rede.agencias[0].montar()  # "reinicia" a agencia 0 lendo so o disco
     assert rede.conta(0).saldo == 900
     assert not list(tmp_path.glob("ag0/*.tmp"))  # nenhum temporario esquecido
+
+
+class NuvemFalsa:
+    """Substitui EventosNuvem: comeca fora do ar e pode "voltar"."""
+
+    def __init__(self) -> None:
+        self.ativo = True
+        self.no_ar = False
+        self.publicados: list[str] = []
+
+    async def publicar(self, coord) -> bool:
+        if not self.no_ar:
+            return False
+        self.publicados.append(coord["txId"])
+        return True
+
+
+def test_outbox_publica_o_que_ficou_pendente(tmp_path):
+    """Funcionalidade adicional: a nuvem estava fora na hora da decisao."""
+    rede = Rede(tmp_path)
+    nuvem = NuvemFalsa()
+    coord = rede.agencias[2].coordenador
+    coord.eventos_nuvem = nuvem
+
+    async def cenario():
+        r = await coord.coordenar(0, 1, 100)
+        await asyncio.sleep(0)  # deixa a tentativa em segundo plano rodar (e falhar)
+        await asyncio.sleep(0)
+        assert [c["txId"] for c in coord.pendentes_de_publicacao()] == [r["txId"]]
+
+        # A coordenadora "reinicia": o pendente continua no disco.
+        rede.agencias[2].montar()
+        novo = rede.agencias[2].coordenador
+        novo.eventos_nuvem = nuvem
+        assert [c["txId"] for c in novo.pendentes_de_publicacao()] == [r["txId"]]
+
+        nuvem.no_ar = True
+        for c in novo.pendentes_de_publicacao():
+            await novo._publicar(c)
+        assert novo.pendentes_de_publicacao() == []
+        return r["txId"]
+
+    tx_id = asyncio.run(cenario())
+    assert nuvem.publicados == [tx_id]
