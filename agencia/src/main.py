@@ -21,6 +21,7 @@ from src.routes import router
 from src.services import Mensageria, RegistroEventos, RelogioVetorial, ServicoBully
 from src.services.armazenamento import EstadoDuravel
 from src.services.coordenador import Coordenador
+from src.services.eventos_nuvem import EventosNuvem
 from src.services.participante import Participante
 
 
@@ -127,8 +128,14 @@ def criar_app(id_agencia: int) -> FastAPI:
         id_agencia, app.state.relogio, app.state.registro, app.state.persistencia
     )
 
+    # Parte F: notificacao do resultado na nuvem (SNS), so se SNS_TOPIC_ARN existir.
+    app.state.eventos_nuvem = EventosNuvem(id_agencia, app.state.relogio, app.state.registro)
     app.state.coordenador = Coordenador(
-        id_agencia, app.state.relogio, app.state.registro, app.state.persistencia
+        id_agencia,
+        app.state.relogio,
+        app.state.registro,
+        app.state.persistencia,
+        eventos_nuvem=app.state.eventos_nuvem,
     )
 
     app.include_router(router)
