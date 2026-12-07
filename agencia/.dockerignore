@@ -1,0 +1,12 @@
+venv
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+data
+tests
+.logs-execucao
+.env
+*.log
+*.sh
+*.ps1

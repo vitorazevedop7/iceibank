@@ -1,0 +1,43 @@
+# ICEIBank - Sprint 4: as 3 agencias em containers, cada uma com seu volume.
+#
+#   docker compose up --build -d          (agencias)
+#   docker compose --profile nuvem up -d  (agencias + LocalStack, Parte F)
+#
+# Segredos vem do arquivo .env na raiz (nao versionado; modelo em .env.example).
+services:
+  agencia-0:
+    build: ./agencia
+    environment: &comum
+      AGENCIA_ID: "0"
+      FALHA_2PC: "${FALHA_2PC_0:-}"
+      TOKEN_INTERNO: ${TOKEN_INTERNO:?defina TOKEN_INTERNO no arquivo .env}
+      PORTA_BASE: "4000"
+      AGENCIAS_HOSTS: agencia-0,agencia-1,agencia-2
+      RABBITMQ_URL: ${RABBITMQ_URL:-}
+      JWT_SEGREDO: ${JWT_SEGREDO:-iceibank-sprint1-segredo-de-desenvolvimento}
+    ports: ["4000:4000"]
+    volumes: ["dados-0:/dados"]
+    restart: on-failure
+  agencia-1:
+    build: ./agencia
+    environment:
+      <<: *comum
+      AGENCIA_ID: "1"
+      FALHA_2PC: "${FALHA_2PC_1:-}"
+    ports: ["4001:4001"]
+    volumes: ["dados-1:/dados"]
+    restart: on-failure
+  agencia-2:
+    build: ./agencia
+    environment:
+      <<: *comum
+      AGENCIA_ID: "2"
+      FALHA_2PC: "${FALHA_2PC_2:-}"
+    ports: ["4002:4002"]
+    volumes: ["dados-2:/dados"]
+    restart: on-failure
+
+volumes:
+  dados-0:
+  dados-1:
+  dados-2:
