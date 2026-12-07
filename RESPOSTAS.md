@@ -262,10 +262,14 @@ para uma conta inexistente e abortada antes de qualquer efeito: 422 com
 
 ## Parte D - Testes de falha (secoes 8.1 a 8.6)
 
-Invariante verificado em todos: soma dos saldos das contas igual antes e depois (1800 no estado
-usado nos testes), e total reservado zero depois que tudo se acalma (conferido com o
-`transacoes.py`, que soma os saldos e as reservas das 3 agencias). Em todos os cenarios, a lider
-inicial era a Agencia 2. Os ids de transacao aparecem abreviados.
+Invariante verificado em todos: soma dos saldos das contas igual antes e depois, e total reservado
+zero depois que tudo se acalma (conferido com o `transacoes.py`, que soma os saldos e as reservas
+das 3 agencias). Em todos os cenarios, a lider inicial era a Agencia 2. Os ids de transacao
+aparecem abreviados.
+
+Os cenarios foram executados duas vezes: a primeira, a mao, durante o desenvolvimento (os trechos
+de log abaixo, com soma 1800); a segunda, pelo script de captura, que gerou os prints (soma 2050,
+porque o script parte de outro saldo inicial). O comportamento foi o mesmo nas duas.
 
 ### Cenario 1 - participante fora do ar na fase 1
 
@@ -724,7 +728,22 @@ o frontend ja exibem como mensagem de erro; o 503 cai no mesmo tratamento. `GET 
 
 ## Declaracao de uso de IA (Sprint 4)
 
-(preencher)
+Usei o Claude (Anthropic), no Claude Code, como assistente neste sprint, a partir do roteiro do
+Sprint 4. Ele implementou a persistencia atomica, a containerizacao (Dockerfile e
+`docker-compose.yml`), a protecao das rotas internas, o participante e o coordenador do 2PC, a
+injecao de falhas, o `transacoes.py`, as duas funcoes Lambda, o `localstack/init.sh` e a
+funcionalidade adicional (outbox); escreveu os testes automatizados e o script de captura de
+evidencias; e redigiu a primeira versao destas respostas.
+
+Os cenarios de falha da Parte D e o fluxo da nuvem foram executados de verdade, na minha maquina,
+com Docker Desktop e com a minha conta (plano Hobby) do LocalStack; os trechos de log citados acima
+vem dessas execucoes. Dois problemas apareceram so nessas execucoes e foram investigados e
+corrigidos a partir dos logs: o esgotamento das threads de DNS que impedia o Bully de convergir
+(Parte D) e a corrida entre a criacao do topico SNS e a inscricao da fila (Parte F). As decisoes
+de onde trabalhar no repositorio, de usar o plano Hobby e de manter commits pequenos foram minhas.
+
+O video de apresentacao tambem foi feito com o Claude: ele escreveu o roteiro, que eu li e gravei,
+tirou os prints e montou o video com a minha narracao.
 
 ---
 
