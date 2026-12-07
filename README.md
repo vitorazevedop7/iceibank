@@ -39,6 +39,12 @@ Respostas às questões e decisões de design de cada sprint: [`RESPOSTAS.md`](R
 
 Vídeo sem narração, com legendas explicando cada etapa (7,8 min).
 
+## Vídeo de apresentação (Sprint 4)
+
+**Link:** https://drive.google.com/file/d/1NA2F528wsA7X-YaOGcXskuA3wmIUNDBf/view?usp=drive_link
+
+Vídeo narrado, com os prints de cada cenário: 2PC, os testes de falha, o bloqueio e a nuvem no LocalStack (6,6 min).
+
 ## Novidades do Sprint 4
 
 - **Two-Phase Commit** em toda transferência: a líder do Bully coordena
