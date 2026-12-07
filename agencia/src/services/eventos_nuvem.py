@@ -56,12 +56,15 @@ class EventosNuvem:
         self.registro = registro
         self.topico = topico
         self._cliente = _criar_cliente() if topico else None
+        # txIds cuja falha ja foi registrada: o outbox tenta de novo a cada poucos
+        # segundos, e registrar toda tentativa inundaria o log.
+        self._falhas_avisadas: set[str] = set()
 
     @property
     def ativo(self) -> bool:
         return self._cliente is not None
 
-    async def publicar(self, coord: dict) -> bool:
+    async def publicar(self, coord: dict, via_outbox: bool = False) -> bool:
         evento = montar_evento(coord, self.id_agencia)
         try:
             await asyncio.wait_for(
@@ -71,11 +74,17 @@ class EventosNuvem:
                 timeout=TIMEOUT_S + 1,
             )
         except Exception as erro:
+            if coord["txId"] in self._falhas_avisadas:
+                return False
+            self._falhas_avisadas.add(coord["txId"])
             ts = await self.relogio.evento_local()
             self.registro.registrar(
                 "NUVEM_PUBLICACAO_FALHOU", ts, {"txId": coord["txId"], "erro": type(erro).__name__}
             )
             return False
+        self._falhas_avisadas.discard(coord["txId"])
         ts = await self.relogio.evento_local()
-        self.registro.registrar("NUVEM_EVENTO_PUBLICADO", ts, {"txId": coord["txId"]})
+        self.registro.registrar(
+            "NUVEM_EVENTO_PUBLICADO", ts, {"txId": coord["txId"], "viaOutbox": via_outbox}
+        )
         return True

@@ -218,7 +218,7 @@ class NuvemFalsa:
         self.no_ar = False
         self.publicados: list[str] = []
 
-    async def publicar(self, coord) -> bool:
+    async def publicar(self, coord, via_outbox=False) -> bool:
         if not self.no_ar:
             return False
         self.publicados.append(coord["txId"])

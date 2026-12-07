@@ -209,19 +209,19 @@ class Coordenador:
     # marcar, publica de novo: entrega "pelo menos uma vez", e a Lambda e
     # idempotente por txId.
 
-    def _publicar_em_segundo_plano(self, coord: dict) -> None:
+    def _publicar_em_segundo_plano(self, coord: dict, via_outbox: bool = False) -> None:
         if self.eventos_nuvem is None or not self.eventos_nuvem.ativo:
             return
         if coord["txId"] in self._publicando:
             return
         self._publicando.add(coord["txId"])
-        tarefa = asyncio.create_task(self._publicar(coord))
+        tarefa = asyncio.create_task(self._publicar(coord, via_outbox))
         self._tarefas_publicacao.add(tarefa)
         tarefa.add_done_callback(self._tarefas_publicacao.discard)
 
-    async def _publicar(self, coord: dict) -> None:
+    async def _publicar(self, coord: dict, via_outbox: bool = False) -> None:
         try:
-            if await self.eventos_nuvem.publicar(coord):
+            if await self.eventos_nuvem.publicar(coord, via_outbox):
                 coord["eventoPublicado"] = True
                 self.persistencia.salvar()
         finally:
@@ -239,9 +239,7 @@ class Coordenador:
             await asyncio.sleep(config.INTERVALO_OUTBOX_MS / 1000)
             pendentes = [c for c in self.pendentes_de_publicacao() if c["txId"] not in self._publicando]
             for coord in pendentes:
-                ts = await self.relogio.evento_local()
-                self.registro.registrar("NUVEM_OUTBOX_REPUBLICANDO", ts, {"txId": coord["txId"]})
-                self._publicar_em_segundo_plano(coord)
+                self._publicar_em_segundo_plano(coord, via_outbox=True)
 
     # --- Reentrega e recuperacao ----------------------------------------------------
 
