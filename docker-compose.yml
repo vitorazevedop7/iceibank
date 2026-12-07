@@ -15,6 +15,13 @@ services:
       AGENCIAS_HOSTS: agencia-0,agencia-1,agencia-2
       RABBITMQ_URL: ${RABBITMQ_URL:-}
       JWT_SEGREDO: ${JWT_SEGREDO:-iceibank-sprint1-segredo-de-desenvolvimento}
+      # Nuvem local (Parte F). Com SNS_TOPIC_ARN vazio, a agencia nao publica eventos.
+      AWS_ENDPOINT_URL: http://localstack:4566
+      AWS_REGION: us-east-1
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      SNS_TOPIC_ARN: ${SNS_TOPIC_ARN:-}
     # Com um container parado, a busca DNS pelo nome dele (ex.: agencia-2) cai no
     # DNS externo e leva ~4 s para falhar, segurando uma thread do processo. Varias
     # buscas assim esgotavam o pool e ate chamadas para agencias VIVAS estouravam o
@@ -44,6 +51,17 @@ services:
     ports: ["4002:4002"]
     volumes: ["dados-2:/dados"]
     restart: on-failure
+  localstack:
+    profiles: ["nuvem"]   # so sobe com: docker compose --profile nuvem up -d
+    image: localstack/localstack
+    ports: ["4566:4566"]
+    environment:
+      LOCALSTACK_AUTH_TOKEN: ${LOCALSTACK_AUTH_TOKEN:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock   # o LocalStack cria containers para as Lambdas
+      - ./localstack/init.sh:/etc/localstack/init/ready.d/init.sh:ro   # roda ao ficar pronto
+      - ./localstack:/scripts:ro
+      - ./serverless:/serverless:ro
 
 volumes:
   dados-0:
