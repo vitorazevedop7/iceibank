@@ -9,9 +9,10 @@ import json
 import os
 from datetime import datetime, timezone
 
-_PASTA_DADOS = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "..", "..", "data"
-)
+from src import config
+
+# Sprint 4: os logs ficam junto do estado (DATA_DIR), que em containers e um volume.
+_PASTA_DADOS = config.DATA_DIR
 
 
 class RegistroEventos:

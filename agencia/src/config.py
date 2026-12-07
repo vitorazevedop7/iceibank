@@ -15,20 +15,46 @@ load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 OFFSET = int(os.getenv("OFFSET", "0"))
 
 NUMERO_AGENCIAS = 3
-PORTA_BASE = 4000 + OFFSET
+PORTA_BASE = int(os.getenv("PORTA_BASE", str(4000 + OFFSET)))
 
-# Endereco que as agencias usam para chamar umas as outras (Bully). E 127.0.0.1, e
+# Endereco que as agencias usam para chamar umas as outras (Bully e 2PC). E 127.0.0.1, e
 # nao "localhost", de proposito: no Windows, "localhost" tenta primeiro o IPv6
 # (::1), onde o uvicorn nao escuta, e cada conexao nova leva ~2 s para cair no
 # IPv4 - mais que o timeout de 1 s do Bully, o que faria uma agencia viva parecer
 # morta numa eleicao.
 HOST_AGENCIAS = os.getenv("HOST_AGENCIAS", "127.0.0.1")
 
+# Sprint 4: em containers, as agencias se enxergam pelo nome do servico do
+# docker compose (agencia-0, agencia-1, agencia-2), nao por 127.0.0.1.
+# AGENCIAS_HOSTS="agencia-0,agencia-1,agencia-2" define um host por agencia.
+_HOSTS = os.getenv("AGENCIAS_HOSTS", ",".join([HOST_AGENCIAS] * NUMERO_AGENCIAS)).split(",")
+
+# AGENCIA_URL_<id> sobrescreve a URL completa de uma agencia (util na nuvem, onde
+# cada agencia tem uma URL publica propria).
 AGENCIAS = [
-    {"id": 0, "url": f"http://{HOST_AGENCIAS}:{PORTA_BASE}"},
-    {"id": 1, "url": f"http://{HOST_AGENCIAS}:{PORTA_BASE + 1}"},
-    {"id": 2, "url": f"http://{HOST_AGENCIAS}:{PORTA_BASE + 2}"},
+    {
+        "id": i,
+        "url": os.getenv(f"AGENCIA_URL_{i}", f"http://{_HOSTS[i].strip()}:{PORTA_BASE + i}"),
+    }
+    for i in range(NUMERO_AGENCIAS)
 ]
+
+# --- Sprint 4: estado duravel e rotas internas --------------------------------
+
+# Onde ficam os arquivos que precisam sobreviver a um reinicio (estado e logs).
+# Em containers aponta para o volume montado em /dados.
+DATA_DIR = os.getenv("DATA_DIR", str(Path(__file__).resolve().parent.parent / "data"))
+
+# Segredo compartilhado entre as agencias, enviado no cabecalho x-token-interno
+# em todas as chamadas das rotas internas (Bully e 2PC).
+TOKEN_INTERNO = os.getenv("TOKEN_INTERNO", "")
+
+# Prazos do 2PC (funcionalidade adicional "timeouts configuraveis" de brinde):
+# prazo do voto/decisao, intervalo de reentrega da decisao e de consulta de quem
+# esta em duvida.
+TIMEOUT_2PC_MS = int(os.getenv("TIMEOUT_2PC_MS", "2000"))
+INTERVALO_REENTREGA_MS = int(os.getenv("INTERVALO_REENTREGA_MS", "3000"))
+INTERVALO_RESOLUCAO_MS = int(os.getenv("INTERVALO_RESOLUCAO_MS", "3000"))
 
 
 def agencia_responsavel(id_conta: int) -> int:
