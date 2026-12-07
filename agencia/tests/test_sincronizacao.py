@@ -11,8 +11,9 @@ from fastapi.testclient import TestClient
 
 from src import config
 
-# src.main recusa subir sem RABBITMQ_URL; aqui o broker nunca e usado.
-config.RABBITMQ_URL = config.RABBITMQ_URL or "amqp://nao-usado-nos-testes/"
+# Sprint 4: src.main recusa subir sem TOKEN_INTERNO; o RabbitMQ passou a ser opcional.
+config.TOKEN_INTERNO = config.TOKEN_INTERNO or "token-dos-testes"
+config.RABBITMQ_URL = None
 
 from src.main import criar_app  # noqa: E402
 
@@ -26,7 +27,9 @@ class RegistroFalso:
 
 
 @pytest.fixture
-def cliente():
+def cliente(tmp_path):
+    # Estado duravel numa pasta temporaria: cada teste comeca sem contas.
+    config.DATA_DIR = str(tmp_path)
     app = criar_app(0)
     app.state.registro = RegistroFalso()  # nao suja os logs reais em data/
     cliente = TestClient(app)

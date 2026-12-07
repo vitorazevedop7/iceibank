@@ -7,6 +7,7 @@ validacao de schema e dependencia de autenticacao ao controller correspondente.
 from fastapi import APIRouter, Depends, Header, Request
 
 from src.auth import usuario_autenticado
+from src.auth.interna import autenticacao_interna
 from src.controllers import auth_controller, contas_controller
 from src.controllers import transferencias_controller as transferencias
 from src.models import (
@@ -110,16 +111,19 @@ async def rota_sincronizar(
 
 # --- Sprint 3, Partes A e B: eleicao de lider (Bully) ------------------------
 #
-# Rotas entre agencias, sem JWT (ver RESPOSTAS.md, Sprint 3, Parte A, pergunta 3).
+# Rotas entre agencias, sem JWT. Sprint 4: protegidas pelo token interno
+# (cabecalho x-token-interno), exceto GET /bully/lider, que o app consulta.
 
 
-@router.post("/bully/eleicao", tags=["bully"])
+@router.post("/bully/eleicao", tags=["bully"], dependencies=[Depends(autenticacao_interna)])
 async def rota_eleicao(dados: MensagemEleicao, request: Request):
     await _estado(request).bully.receber_eleicao(dados.origemId, dados.vetorEnvio)
     return {"ok": True, "idAgencia": _estado(request).id_agencia}
 
 
-@router.post("/bully/coordenador", tags=["bully"])
+@router.post(
+    "/bully/coordenador", tags=["bully"], dependencies=[Depends(autenticacao_interna)]
+)
 async def rota_coordenador(dados: MensagemCoordenador, request: Request):
     await _estado(request).bully.receber_coordenador(dados.liderId, dados.vetorEnvio)
     return {"ok": True}

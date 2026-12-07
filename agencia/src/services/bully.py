@@ -30,6 +30,7 @@ import asyncio
 
 import httpx
 
+from src.auth.interna import cabecalhos_internos
 from src.services.registro_eventos import RegistroEventos
 from src.services.relogio_vetorial import RelogioVetorial
 
@@ -56,7 +57,11 @@ class ServicoBully:
         self.eleicao_em_andamento = False
 
         # `transporte` so e usado nos testes, para simular a rede entre as agencias.
-        self._cliente = httpx.AsyncClient(timeout=self.timeout_s, transport=transporte)
+        # Sprint 4: as rotas do Bully sao internas; toda chamada leva o token
+        # compartilhado no cabecalho x-token-interno.
+        self._cliente = httpx.AsyncClient(
+            timeout=self.timeout_s, transport=transporte, headers=cabecalhos_internos()
+        )
         self._tarefa_heartbeat: asyncio.Task | None = None
         # Referencias fortes para as eleicoes disparadas em segundo plano: o asyncio
         # guarda so referencias fracas para tarefas, e uma tarefa sem dono pode ser
@@ -149,17 +154,23 @@ class ServicoBully:
         self._em_segundo_plano(self.iniciar_eleicao())
 
     async def receber_coordenador(self, lider_id: int, vetor_recebido: list[int]) -> None:
-        self.lider_atual = lider_id
         ts = await self.relogio.ao_receber(vetor_recebido)
-        self.registro.registrar(
-            "LIDER_ANUNCIADO", ts, {"liderId": lider_id, "agencia": self.id_agencia}
-        )
         if lider_id < self.id_agencia:
             # Uma agencia de id MENOR se declarou lider enquanto esta estava no ar
             # (corrida na subida: ela perguntou antes de esta estar ouvindo). Pela
-            # regra do Bully esta agencia tem prioridade, entao ela contesta com uma
-            # eleicao propria - e isso que garante a convergencia para o maior id.
+            # regra do Bully esse anuncio NAO VALE: esta agencia nao o aceita e
+            # contesta com uma eleicao propria. Sprint 4: antes ela aceitava o
+            # anuncio e so depois contestava, e por um instante ficava com a lider
+            # errada - o que agora importa, porque a lider coordena o 2PC.
+            self.registro.registrar(
+                "LIDER_MENOR_REJEITADO", ts, {"liderId": lider_id, "agencia": self.id_agencia}
+            )
             self._em_segundo_plano(self.iniciar_eleicao())
+            return
+        self.lider_atual = lider_id
+        self.registro.registrar(
+            "LIDER_ANUNCIADO", ts, {"liderId": lider_id, "agencia": self.id_agencia}
+        )
 
     def obter_lider_atual(self) -> int | None:
         return self.lider_atual
