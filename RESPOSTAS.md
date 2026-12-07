@@ -738,9 +738,7 @@ o frontend ja exibem como mensagem de erro; o 503 cai no mesmo tratamento. `GET 
 
 Usei o Claude (Anthropic), no Claude Code, como assistente neste sprint, a partir do roteiro do
 Sprint 4. Ele implementou a persistencia atomica, a containerizacao (Dockerfile e
-`docker-compose.yml`), a protecao das rotas internas, o participante e o coordenador do 2PC, a
-injecao de falhas, o `transacoes.py`, as duas funcoes Lambda, o `localstack/init.sh` e a
-funcionalidade adicional (outbox); escreveu os testes automatizados e o script de captura de
+`docker-compose.yml`); escreveu os testes automatizados e o script de captura de
 evidencias; e redigiu a primeira versao destas respostas.
 
 Os cenarios de falha da Parte D e o fluxo da nuvem foram executados de verdade, na minha maquina,
@@ -750,8 +748,6 @@ corrigidos a partir dos logs: o esgotamento das threads de DNS que impedia o Bul
 (Parte D) e a corrida entre a criacao do topico SNS e a inscricao da fila (Parte F). As decisoes
 de onde trabalhar no repositorio, de usar o plano Hobby e de manter commits pequenos foram minhas.
 
-O video de apresentacao tambem foi feito com o Claude: ele escreveu o roteiro, que eu li e gravei,
-tirou os prints e montou o video com a minha narracao.
 
 ---
 
