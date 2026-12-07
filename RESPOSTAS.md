@@ -496,19 +496,53 @@ Para subir: definir `LOCALSTACK_AUTH_TOKEN` e `SNS_TOPIC_ARN` no `.env` (ver `.e
 rodar `docker compose --profile nuvem up -d`. A imagem atual do LocalStack exige o token de
 autenticacao; sem ele o container encerra com "License activation failed".
 
-As duas Lambdas foram testadas fora do LocalStack, com S3/DynamoDB emulados em memoria (moto): lote
-com uma mensagem valida, uma invalida e uma no envelope do SNS -> `batchItemFailures` so com a
-invalida; a mesma mensagem processada de novo -> sem erro e sem item duplicado; consulta de um
-txId existente -> 200, inexistente -> 404.
+Execucao no LocalStack (06/12/2026, plano Hobby): o `init.sh` criou todos os recursos sozinho e,
+depois de uma transferencia com COMMIT (0 -> 1, R$ 100) e de uma com ABORT (conta 99), os dois
+comprovantes apareceram no S3 (`comprovantes/<txId>.json`) cerca de 2 s depois da decisao e
+responderam pela API:
 
-Com `SNS_TOPIC_ARN` definido e o LocalStack parado, a transferencia concluiu normalmente (200,
-`COMMIT`) e a coordenadora registrou `NUVEM_PUBLICACAO_FALHOU {'erro': 'EndpointConnectionError'}`.
-A nuvem esta fora do caminho critico.
+```
+GET .../prod/comprovantes/c056d281-...  -> 200 {"resultado": "COMMIT", "valor": 100.0, "coordenador": 2, ...}
+GET .../prod/comprovantes/0265d56c-...  -> 200 {"resultado": "ABORT", "idDestino": 99, ...}
+GET .../prod/comprovantes/nao-existe    -> 404 {"erro": "Comprovante da transacao nao-existe nao encontrado."}
+```
+
+Antes disso, as duas Lambdas tambem foram testadas fora do LocalStack, com S3/DynamoDB emulados em
+memoria (moto): lote com uma mensagem valida, uma invalida e uma no envelope do SNS ->
+`batchItemFailures` so com a invalida; a mesma mensagem processada de novo -> sem erro e sem item
+duplicado.
+
+Com `SNS_TOPIC_ARN` definido e o LocalStack parado (`docker compose stop localstack`), a
+transferencia concluiu normalmente (200, `COMMIT`) e a coordenadora registrou
+`NUVEM_PUBLICACAO_FALHOU {'erro': 'EndpointConnectionError'}`. A nuvem esta fora do caminho critico.
+
+**Algo que nao se comportou como o esperado.** No primeiro teste do outbox, o evento foi
+republicado (`NUVEM_EVENTO_PUBLICADO {'viaOutbox': True}`, `sns.Publish => 200`), mas o comprovante
+nunca apareceu. Os logs do LocalStack mostraram a ordem: `CreateTopic` as 01:37:27.0, o `Publish`
+do outbox as 27.4 e o `Subscribe` da fila so as 31.9. O `init.sh` criava o topico primeiro e a
+inscricao alguns comandos depois; nesse intervalo o SNS aceitou um evento sem nenhum assinante e o
+descartou - e, como o Publish respondeu 200, o outbox marcou o evento como publicado. Correcao
+(commit `fix(nuvem)`): o topico e a inscricao passaram a ser os **ultimos** recursos criados, numa
+unica execucao Python (5 ms entre os dois), e a verificacao de idempotencia do script passou a
+olhar o topico. Refeito o teste, o comprovante apareceu (abaixo). A licao vale para a AWS real
+tambem: "o broker aceitou" nao significa "alguem vai consumir".
 
 **O comprovante daquela transferencia existe quando o LocalStack volta?** Pelo roteiro original,
 nao: a publicacao era uma tentativa unica, e o LocalStack ainda volta vazio. Aqui, sim, por causa
 da funcionalidade adicional (outbox): o evento ficou marcado como pendente no disco da coordenadora
-e e republicado a cada 5 s ate o SNS confirmar; quando o LocalStack volta e o `init.sh` recria os
+e e republicado a cada 5 s ate o SNS confirmar. Na execucao, com o LocalStack parado durante a
+transferencia `5b20f4fa-...` (R$ 20):
+
+```
+01:40:58  agencia-2  NUVEM_PUBLICACAO_FALHOU {'txId': '5b20f4fa-...', 'erro': 'EndpointConnectionError'}
+01:41:42  localstack sns.Publish => 404 (NotFound)        <- LocalStack de volta, init.sh ainda criando
+01:41:48  localstack sns.CreateTopic => 200
+01:41:49  localstack sns.Subscribe => 200
+01:41:52  agencia-2  NUVEM_EVENTO_PUBLICADO {'txId': '5b20f4fa-...', 'viaOutbox': True}
+GET .../prod/comprovantes/5b20f4fa-... -> 200 {"resultado": "COMMIT", "valor": 20.0, "emitidoEm": "...01:41:54..."}
+```
+
+Ou seja: quando o LocalStack volta e o `init.sh` recria os
 recursos, o comprovante e gerado (print `outbox-comprovante.png`).
 
 ### 1. Onde a idempotencia da Lambda e garantida? Cenario concreto de mensagem repetida.
