@@ -15,6 +15,12 @@ services:
       AGENCIAS_HOSTS: agencia-0,agencia-1,agencia-2
       RABBITMQ_URL: ${RABBITMQ_URL:-}
       JWT_SEGREDO: ${JWT_SEGREDO:-iceibank-sprint1-segredo-de-desenvolvimento}
+    # Com um container parado, a busca DNS pelo nome dele (ex.: agencia-2) cai no
+    # DNS externo e leva ~4 s para falhar, segurando uma thread do processo. Varias
+    # buscas assim esgotavam o pool e ate chamadas para agencias VIVAS estouravam o
+    # timeout do Bully (ver RESPOSTAS.md, Sprint 4). Estas opcoes fazem a busca
+    # falhar em ~1 s.
+    dns_opt: &dns ["timeout:1", "attempts:1"]
     ports: ["4000:4000"]
     volumes: ["dados-0:/dados"]
     restart: on-failure
@@ -24,6 +30,7 @@ services:
       <<: *comum
       AGENCIA_ID: "1"
       FALHA_2PC: "${FALHA_2PC_1:-}"
+    dns_opt: *dns
     ports: ["4001:4001"]
     volumes: ["dados-1:/dados"]
     restart: on-failure
@@ -33,6 +40,7 @@ services:
       <<: *comum
       AGENCIA_ID: "2"
       FALHA_2PC: "${FALHA_2PC_2:-}"
+    dns_opt: *dns
     ports: ["4002:4002"]
     volumes: ["dados-2:/dados"]
     restart: on-failure

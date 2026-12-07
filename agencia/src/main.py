@@ -7,6 +7,7 @@ depende a ideia de particao.
 
 import asyncio
 import os
+from concurrent.futures import ThreadPoolExecutor
 import sys
 from contextlib import asynccontextmanager
 
@@ -26,6 +27,15 @@ from src.services.participante import Participante
 def criar_app(id_agencia: int) -> FastAPI:
     @asynccontextmanager
     async def ciclo_de_vida(app: FastAPI):
+        # Sprint 4: o httpx resolve nomes (DNS) em threads do executor padrao do
+        # asyncio, que tem poucas (min(32, CPUs + 4)). Em containers, a busca pelo
+        # nome de uma agencia PARADA demora para falhar e a thread fica presa mesmo
+        # depois do timeout da requisicao. Com o Bully, o 2PC e a reentrega batendo
+        # na agencia parada, o pool esgotava e ate as chamadas para agencias vivas
+        # estouravam o timeout. Um pool maior da folga para isso.
+        asyncio.get_running_loop().set_default_executor(
+            ThreadPoolExecutor(max_workers=64, thread_name_prefix="dns")
+        )
         # Conecta ao RabbitMQ, declara a topologia e comeca a consumir a fila desta
         # agencia antes de aceitar a primeira requisicao HTTP. O consumidor roda no
         # mesmo event loop do uvicorn.
