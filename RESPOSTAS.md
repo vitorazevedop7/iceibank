@@ -3,9 +3,694 @@
 Disciplina de Sistemas Distribuidos - PUC Minas
 Backend em Python + FastAPI | Frontend em Vite + React + TypeScript | App mobile em Flutter
 
+- [Sprint 4 - Transacoes distribuidas (2PC), containers e nuvem local](#sprint-4---transacoes-distribuidas-2pc-containers-e-nuvem-local)
 - [Sprint 3 - Consenso (Bully), app Flutter e offline-first](#sprint-3---consenso-bully-app-flutter-e-offline-first)
 - [Sprint 2 - Mensageria (Publish/Subscribe) e relogio vetorial](#sprint-2---mensageria-publishsubscribe-e-relogio-vetorial)
 - [Sprint 1 - API REST/MVC e relogio de Lamport](#sprint-1---api-restmvc-e-relogio-de-lamport)
+
+---
+
+# Sprint 4 - Transacoes distribuidas (2PC), containers e nuvem local
+
+Evidencias em `evidencias/sprint4/`. Os prints sao gerados por
+`agencia/capturar-evidencias-sprint4.ps1` (Windows + Docker Desktop), um cenario por vez, com a
+tela inteira e o `Get-Date` no topo. Os trechos de log abaixo vem das execucoes dos cenarios com
+`docker compose` (06/12/2026).
+
+| Print | O que mostra | Cenario do script |
+|-------|--------------|-------------------|
+| `compose-up.png` | `docker compose ps` com as 3 agencias e a lider eleita | `base` |
+| `persistencia-volume.png` | conta criada, `docker compose restart agencia-0`, saldo preservado | `base` |
+| `token-interno-401.png` | `/2pc/*` e `/bully/eleicao` sem token (ou com token errado): 401; com token: 200 | `base` |
+| `2pc-commit.png` | transferencia 0 -> 1 pedida a Agencia 0 e coordenada pela 2, com as duas fases no log | `2pc` |
+| `2pc-abort.png` | saldo insuficiente e conta de destino inexistente: 422, saldos intactos | `2pc` |
+| `transacoes-js.png` | saida do `transacoes.py` | `2pc` |
+| `falha-participante.png` | cenario 2 (secao 8.2) | `participante` |
+| `falha-coordenador.png` | cenario 3 (secao 8.3) | `coordenador` |
+| `falha-coordenador-apos-decidir.png` | cenario 4 (secao 8.4) | `commit-apos-queda` |
+| `bloqueio.png` / `bloqueio-resolvido.png` | cenario 5 (secao 8.5), antes e depois de o coordenador voltar | `bloqueio` |
+| `localstack-saude.png` | `/_localstack/health` e os recursos criados pelo `init.sh` | `nuvem` |
+| `comprovante-s3-dynamo.png` | comprovantes (COMMIT e ABORT) no S3 e no DynamoDB | `nuvem` |
+| `api-comprovante.png` | `GET /comprovantes/{txId}` pelo API Gateway: 200 e 404 | `nuvem` |
+| `nuvem-fora-do-ar.png` | transferencia concluida com o LocalStack parado (`NUVEM_PUBLICACAO_FALHOU`) | `nuvem` |
+| `outbox-comprovante.png` | funcionalidade adicional: o comprovante aparece quando a nuvem volta | `nuvem` |
+
+## Adaptacao do roteiro para Python
+
+O roteiro traz o codigo em Node.js; o backend continua em Python + FastAPI. Equivalencias:
+
+| Roteiro (Node) | Aqui (Python) |
+|---|---|
+| `armazenamento.js` (`fsync` + `rename`) | `services/armazenamento.py` (`os.fsync` + `os.replace`) |
+| `participante.js`, `coordenador.js` | `services/participante.py`, `services/coordenador.py` (classes) |
+| `falhas.js` (`process.exit(1)`) | `services/falhas.py` (`os._exit(1)`) |
+| middleware `autenticacaoInterna.js` | dependencia FastAPI `auth/interna.py` |
+| `clienteInterno.js` (axios) | `httpx.AsyncClient` com o cabecalho `x-token-interno` |
+| `protocoloController.js` | `controllers/protocolo_controller.py` (+ rotas do Bully em `routes.py`) |
+| `transacoes.js` | `agencia/transacoes.py` |
+| `eventosNuvem.js` (SDK v3) | `services/eventos_nuvem.py` (boto3, numa thread) |
+| Lambda `index.mjs` | `serverless/gerar-comprovante/handler.py` (Python 3.12) |
+
+Concorrencia: o roteiro alerta que, em Python com threads, `preparar`, `decidir` e `salvar`
+precisam de lock. Aqui nao ha threads disputando o estado: tudo roda num unico event loop
+(o mesmo modelo desde o Sprint 1), e os trechos que verificam o saldo, reservam e gravam nao tem
+nenhum `await` no meio. Duas transferencias simultaneas da mesma conta nunca intercalam entre a
+checagem do disponivel e a reserva (teste `test_reserva_impede_gastar_o_mesmo_saldo_duas_vezes`).
+
+Rotas e JSON foram mantidos iguais aos do roteiro (`/2pc/preparar`, `/2pc/decidir`,
+`/2pc/status/{txId}`, `/2pc/coordenar`, `/2pc/transacoes`, cabecalho `x-token-interno`). Duas
+diferencas de contrato, de proposito, para nao quebrar os clientes dos sprints anteriores:
+- o 422 do ABORT segue o formato de erro do projeto, `{"detail": {"erro": ..., "txId", "resultado",
+  "motivos"}}`: o frontend e o app ja mostram `detail.erro`;
+- o saque com saldo insuficiente continua respondendo 400 (como desde o Sprint 1), agora
+  comparando com o saldo **disponivel**.
+
+---
+
+## Parte A - Persistencia, containers e rotas internas (secao 5.10)
+
+### 1. Por que gravar num temporario e renomear, em vez de sobrescrever o arquivo direto?
+
+Porque sobrescrever nao e atomico. `open(..., "w")` primeiro trunca o arquivo para zero bytes e so
+depois escreve; se a agencia cair no meio, sobra no disco um arquivo vazio ou um JSON cortado no
+meio (`{"contas": [{"id": 0, "sal`). Na volta, `json.load` falha e a agencia nao sobe - ou, pior,
+um parser tolerante leria metade das contas. Perder o arquivo inteiro seria perder as promessas
+do 2PC (reservas e votos SIM).
+
+Com o temporario: escrevo `estado-agencia-0.json.tmp`, faco `fsync` (garante que os bytes sairam
+do cache do sistema operacional para o disco) e so entao `os.replace` para o nome definitivo. O
+`replace` e atomico no mesmo sistema de arquivos: quem ler o arquivo ve o estado antigo inteiro
+ou o novo inteiro, nunca uma mistura. Se a queda for antes do `replace`, sobra so um `.tmp`
+orfao, que a proxima gravacao sobrescreve.
+
+### 2. Sem o volume: o que acontece com as contas? E com um participante no meio de um 2PC?
+
+O estado vive em `/dados` dentro do container. Sem volume, `/dados` e parte da camada gravavel do
+container, que `docker compose down` apaga. No `up` seguinte, o container e novo e as contas
+somem (o `restart` simples preserva, porque reaproveita o mesmo container; o `down` + `up`, nao).
+
+Num participante que votou SIM, o disco guarda a **promessa**: a participacao `PREPARADO` e o
+`reservado` da conta. Perdendo o disco, ele esquece que prometeu. Consequencias:
+- se o coordenador decidir COMMIT (todos votaram SIM), o `decidir` chega a um participante que
+  nao conhece a transacao: responde "transacao desconhecida" e o credito/debito nunca e aplicado.
+  O coordenador fica reentregando para sempre, e o outro participante ja aplicou a parte dele -
+  dinheiro criado ou destruido, exatamente o que o 2PC deveria impedir;
+- entre o voto e a decisao, o dinheiro deixou de estar reservado, entao um saque poderia gastar
+  o valor que ja foi prometido.
+
+O protocolo assume que "votar SIM" e uma promessa duravel. Um participante que perde o disco viola
+essa hipotese: para o 2PC, ele nao "caiu e voltou"; ele virou outro participante.
+
+### 3. O relogio vetorial nao e persistido. Isso pode violar a causalidade registrada nos logs?
+
+Pode, e isso apareceu nos testes. No cenario 2 (Parte D), a Agencia 0 registrou o voto e caiu:
+
+```
+agencia-0-1  | [Vetor [9, 8, 21]] 2PC_VOTO_SIM {'txId': '257ab3aa-...', ...}
+agencia-0-1  | [FALHA INJETADA] participante-apos-votar: derrubando a agencia 0 agora
+agencia-0-1  | [Vetor [1, 0, 0]] 2PC_RESOLVIDA_POR_CONSULTA {'txId': '257ab3aa-...', 'decisao': 'ABORT'}
+```
+
+`2PC_RESOLVIDA_POR_CONSULTA` aconteceu **depois** do voto (e por causa dele), mas o vetor dele,
+`[1, 0, 0]`, e menor que `[9, 8, 21]` em todas as posicoes. O `mesclar_logs.py` concluiria que a
+resolucao aconteceu-antes do voto - causalidade invertida. Pior ainda: a posicao 0 volta a
+contar 1, 2, 3..., e o mesmo vetor pode carimbar dois eventos diferentes (um antes e outro depois
+da queda). O cenario 3 mostrou o mesmo na coordenadora: `2PC_ABORTO_PRESUMIDO` saiu com
+`[0, 0, 1]`, depois de ela ter enviado mensagens com vetores bem maiores.
+
+Correcao simples: gravar o vetor junto com o estado duravel (que ja e gravado a cada mudanca de
+saldo) e, ao subir, recarrega-lo e fazer um incremento. Mais barato ainda: ao subir, ler a ultima
+linha do proprio `eventos-agencia-X.jsonl` (que esta no mesmo volume) e continuar dali. Em ambos os
+casos o vetor nunca anda para tras, desde que o vetor esteja em disco antes de qualquer mensagem
+com aquele vetor sair.
+
+### 4. Limites do token interno compartilhado. O que seria mais robusto?
+
+- **Um segredo para todos**: qualquer agencia pode fingir ser qualquer outra. A Agencia 0 pode
+  mandar `/2pc/decidir` COMMIT em nome da lider, ou anunciar-se coordenadora. O token autentica
+  "alguem do clube", nao "qual agencia".
+- **Vazou, acabou**: um unico vazamento (log, `.env` versionado por engano, print) compromete as 3
+  agencias, e trocar o segredo exige reiniciar todas juntas.
+- **Trafega em texto puro**: sem TLS, qualquer um na rede ve o cabecalho e o reaproveita (replay).
+  Tambem nao ha expiracao nem protecao contra repeticao de mensagens.
+- **Nao protege conteudo**: o corpo (`valor`, `idConta`) pode ser alterado no caminho.
+
+Mais robusto, em camadas: (1) **rede privada** - as rotas internas so acessiveis dentro da rede do
+compose/VPC, sem publicar `/2pc/*` para fora (hoje a porta da agencia e a mesma para cliente e
+agencia; separar em duas portas ja ajudaria); (2) **TLS mutuo**, em que cada agencia tem seu
+certificado: a outra ponta sabe exatamente qual agencia esta falando e o trafego e cifrado;
+(3) **assinatura por mensagem** (HMAC com chave por par de agencias, com timestamp/nonce) para
+integridade e anti-replay; (4) segredos num cofre (Secrets Manager, Vault) com rotacao.
+
+---
+
+## Parte B - Participante do 2PC (secao 6.6)
+
+### 1. Por que gravar a promessa em disco antes de responder SIM?
+
+Porque o SIM e um compromisso que precisa sobreviver a uma queda. Se a ordem fosse "responde SIM,
+depois grava", uma queda entre as duas etapas deixaria o coordenador acreditando num SIM que o
+participante nao lembra. O coordenador decide COMMIT; ao voltar, o participante nao tem a
+participacao nem a reserva. O `decidir` chega e ele responde "transacao desconhecida" (o credito
+ou debito dele nunca acontece), enquanto o outro participante aplica a sua parte. E se, no
+intervalo, a conta tiver sido usada em outro saque, nem o saldo existe mais para honrar o
+debito. Gravando antes, o pior caso e o do cenario 2: o participante prometeu e caiu antes de
+responder; o coordenador conta isso como NAO e aborta, e o participante, ao voltar, descobre o
+ABORT consultando - nada se perde.
+
+### 2. O que significa a operacao ser idempotente aqui? Por que a rede a torna obrigatoria?
+
+Aplicar a mesma mensagem duas vezes tem o mesmo efeito que aplicar uma. No `preparar`, uma pergunta
+repetida devolve o mesmo voto sem reservar de novo (a chave `txId:tipo` ja existe); no `decidir`, so
+participacoes ainda `PREPARADO` sao aplicadas, entao um segundo COMMIT nao debita duas vezes. Isso e
+testado em `test_decisao_repetida_e_idempotente`.
+
+E obrigatoria porque, na rede, "sem resposta" nao significa "nao aconteceu". O coordenador manda
+`decidir`, o participante aplica, e a resposta se perde (ou estoura o timeout): o coordenador nao
+tem como saber se chegou, entao a unica estrategia segura e reenviar - e a reentrega periodica faz
+exatamente isso. Foi o que aconteceu no cenario 1: a coordenadora reenviou o ABORT para a Agencia 1
+ate ela voltar e confirmar. Alem disso, o mesmo participante recebe a decisao por dois caminhos: a
+reentrega do coordenador e a propria consulta (`resolver_em_duvida`). Sem idempotencia, cada
+reenvio moveria dinheiro de novo.
+
+### 3. Por que, depois de votar SIM, o participante nao pode abortar sozinho por timeout?
+
+Porque ele nao sabe o que o coordenador decidiu. Se todos votaram SIM, o coordenador pode ja ter
+gravado COMMIT e entregue ao outro participante, que creditou o destino. Se este participante
+abortasse por conta propria e liberasse a reserva, o destino teria recebido um dinheiro que nunca
+saiu da origem. Ao votar SIM, ele abriu mao do direito de decidir: so o coordenador sabe o
+resultado. A recusa de abortar e o que garante a atomicidade (todos COMMIT ou todos ABORT) - e e
+tambem a causa do bloqueio do cenario 5. (Antes de votar, ele pode abortar a vontade: basta votar
+NAO.)
+
+### 4. Por que reservar na fase 1 em vez de debitar? E sem a reserva?
+
+Debitar na fase 1 seria aplicar o efeito antes da decisao. Se a transacao abortasse, seria preciso
+"desfazer" um debito que outras operacoes ja poderiam ter visto (o saldo exibido, um extrato) -
+isso e compensacao (Saga), nao 2PC. A reserva mantem o dinheiro na conta (`saldo`) mas o tira do
+`disponivel`: nada e aplicado, so prometido; o ABORT apenas libera a reserva.
+
+Sem reserva, com R$ 1.000 na conta, duas transferencias simultaneas de R$ 700 seriam preparadas:
+cada uma verifica `saldo >= 700`, ambas votam SIM, ambas recebem COMMIT e a conta termina em
+-R$ 400. Com a reserva, a segunda ve `disponivel = 300` e vota NAO
+(`test_reserva_impede_gastar_o_mesmo_saldo_duas_vezes`). O mesmo vale para um saque durante a
+transacao: no cenario 5, com R$ 100 reservados, o saque do saldo total foi recusado.
+
+---
+
+## Parte C - Coordenador (secao 7.4)
+
+### 1. Por que gravar a decisao antes de comunica-la? E na ordem inversa?
+
+Gravar e o "ponto sem volta": a partir dali, qualquer versao do coordenador (inclusive a que
+reinicia) sabe a decisao. Na ordem inversa - comunica COMMIT, depois grava - uma queda no meio
+deixa um participante que ja aplicou o COMMIT e um coordenador que, ao voltar, nao tem decisao
+gravada para essa transacao. A recuperacao (aborto presumido) decidiria ABORT e entregaria ABORT
+ao outro participante: um aplicou COMMIT e o outro ABORT. O debito aconteceu e o credito nao (ou o
+contrario), exatamente a inconsistencia que o 2PC existe para evitar.
+
+### 2. Por que o aborto presumido e seguro na fase 1, mas presumir COMMIT nao seria?
+
+Uma transacao ainda `PREPARANDO` no disco do coordenador nunca teve decisao gravada, e a decisao so
+e enviada depois de gravada. Logo, **nenhum** participante pode ter recebido COMMIT; no maximo, eles
+votaram e estao com reservas. ABORT so libera reservas: e sempre aplicavel, por qualquer
+participante, em qualquer estado.
+
+Presumir COMMIT nao e seguro porque a fase 1 pode nao ter terminado: um participante pode ter
+votado NAO (saldo insuficiente, conta inexistente) ou nem ter recebido o `preparar`. COMMIT exige
+que todos tenham prometido, e o coordenador que caiu nao sabe disso (os votos estavam na memoria).
+Um participante sem promessa recebendo COMMIT nao tem o que aplicar - e o outro aplicaria sua
+parte sozinho.
+
+### 3. A mesma agencia pode ser coordenadora e participante. Isso causa problema?
+
+Nao para o protocolo. Os papeis sao independentes: o coordenador fala com o participante da propria
+agencia pelo mesmo caminho HTTP (`/2pc/preparar` para a propria URL), e o estado de cada papel fica
+separado no arquivo (`coordenacoes` e `participacoes`). Como tudo e gravado no mesmo arquivo de
+forma atomica, a agencia nao fica num estado em que lembra o voto mas esqueceu a coordenacao.
+
+O caso "a mesma agencia participa duas vezes" (contas 0 e 3, ambas da Agencia 0) e resolvido pela
+chave `txId:tipo`: sao duas participacoes distintas, DEBITO e CREDITO, e o `decidir` aplica as duas
+numa unica gravacao (`test_mesma_agencia_participa_duas_vezes`).
+
+Um efeito colateral: se a lider cai, ela leva junto o coordenador **e** um participante. Os
+cenarios 3 e 4 mostram que a recuperacao cobre isso, porque os dois papeis voltam do mesmo disco.
+O custo e de disponibilidade, nao de correcao. Tambem e importante que a agencia consiga atender a
+propria requisicao enquanto espera por ela: aqui funciona porque o FastAPI e assincrono (um
+servidor sincrono de uma thread travaria esperando a si mesmo).
+
+### 4. Comparado ao Sprint 2: que garantia o 2PC da? Que custo introduz?
+
+**Garantia - atomicidade:** debito e credito acontecem os dois ou nenhum. No Sprint 2 a origem
+debitava e so depois publicava o credito; com a conta de destino inexistente, o debito ficava e o
+credito ia para a fila de mortas: o dinheiro sumia da conta da pessoa. Agora, a transferencia
+para uma conta inexistente e abortada antes de qualquer efeito: 422 com
+`"Conta 99 nao encontrada ..."` e o saldo da origem inalterado, com `reservado 0`.
+
+**Custos:**
+- **Latencia**: no Sprint 2, a resposta saia logo apos o publish. Agora sao 2 idas e voltas
+  (preparar + decidir) para cada participante, mais o encaminhamento ate a lider e varias gravacoes
+  com `fsync` - e a resposta so sai depois da fase 2.
+- **Disponibilidade**: o Sprint 2 aceitava uma transferencia com a agencia de destino fora do ar (o
+  credito esperava na fila). Agora, com qualquer participante fora, a transferencia e abortada
+  (cenario 1); sem lider, nao ha transferencia (503); e com o coordenador fora no momento errado, o
+  dinheiro fica bloqueado (cenario 5).
+- **Acoplamento**: as agencias envolvidas precisam estar vivas ao mesmo tempo, contra o "fire and
+  forget" da mensageria.
+
+---
+
+## Parte D - Testes de falha (secoes 8.1 a 8.6)
+
+Invariante verificado em todos: soma dos saldos das contas igual antes e depois (1800 no estado
+usado nos testes), e total reservado zero depois que tudo se acalma (conferido com o
+`transacoes.py`, que soma os saldos e as reservas das 3 agencias). Em todos os cenarios, a lider
+inicial era a Agencia 2. Os ids de transacao aparecem abreviados.
+
+### Cenario 1 - participante fora do ar na fase 1
+
+**Fiz:** `docker compose stop agencia-1` e transferi 100 da conta 0 para a conta 1.
+**Esperava:** ABORT por timeout, reserva do debito liberada.
+**Observei:** 422 com o motivo `"Agencia 1 nao respondeu a tempo."` e
+`"pendentesDeConfirmacao":[1]`. A conta 0 ficou com o saldo intacto e `reservado 0`. Depois do
+`docker compose start agencia-1`, a coordenadora reentregou o ABORT ate ela confirmar
+(`2PC_DECISAO_ENVIADA ... 'para': 1, 'decisao': 'ABORT'` repetido, depois `2PC_CONCLUIDA`).
+**Invariante:** soma igual antes e depois, reservado 0. Respeitado.
+
+### Cenario 2 - participante cai depois de votar (`participante-apos-votar`)
+
+**Fiz:** `FALHA_2PC_0=participante-apos-votar` e transferi 50 da conta 0 para a 1. A Agencia 0
+grava a promessa (reserva de 50) e cai antes de responder.
+**Esperava:** o coordenador conta como NAO e aborta; a Agencia 0 volta em duvida, consulta e
+libera a reserva.
+**Observei:** 422 (`"Agencia 0 nao respondeu a tempo."`). O Docker reiniciou a Agencia 0
+(`restart: on-failure`), ela leu a promessa do disco e resolveu por consulta:
+
+```
+agencia-0-1  | [Vetor [9, 8, 21]] 2PC_VOTO_SIM {'txId': '257ab3aa-...', 'operacao': {'tipo': 'DEBITO', 'idConta': 0, 'valor': 50.0}}
+agencia-0-1  | [FALHA INJETADA] participante-apos-votar: derrubando a agencia 0 agora
+agencia-0-1  | [Vetor [1, 0, 0]] 2PC_RESOLVIDA_POR_CONSULTA {'txId': '257ab3aa-...', 'decisao': 'ABORT'}
+```
+
+Repeti com a falha no participante do credito: mesmo resultado.
+**Invariante:** saldo da conta 0 inalterado, reservado 0, soma igual. Respeitado. (O vetor
+`[1, 0, 0]` depois da queda e o problema da Pergunta 3 da Parte A.)
+
+### Cenario 3 - coordenador cai antes de decidir (`coordenador-antes-de-decidir`)
+
+**Fiz:** `FALHA_2PC_2=coordenador-antes-de-decidir` e transferi 100 da conta 0 para a 1 pela
+Agencia 0.
+**Esperava:** participantes com SIM e em duvida (dinheiro reservado); a lider volta, presume ABORT,
+participantes consultam e liberam.
+**Observei:** o cliente recebeu 503 (a conexao com a lider caiu). Logo depois, a conta 0 estava com
+`reservado 100`. A lider voltou em poucos segundos, executou `recuperar()` antes de aceitar
+requisicoes (`2PC_ABORTO_PRESUMIDO` com vetor `[0, 0, 1]`) e reassumiu a lideranca. Os dois
+participantes registraram `2PC_BLOQUEADA_AGUARDANDO_COORDENADOR` e, em seguida,
+`2PC_RESOLVIDA_POR_CONSULTA` com `ABORT`.
+**Invariante:** soma igual, reservado 0. Respeitado.
+
+### Cenario 4 - coordenador cai depois de decidir COMMIT (`coordenador-apos-decidir`)
+
+**Fiz:** `FALHA_2PC_2=coordenador-apos-decidir` e transferi 100 da conta 0 para a 1.
+**Esperava:** o COMMIT gravado sobrevive; na volta, a lider o entrega e a transferencia se
+completa, mesmo com o cliente tendo recebido erro.
+**Observei:** exatamente isso. Resposta ao cliente: **503**. Logo depois: conta 0 com
+`saldo 900, reservado 100` e conta 1 com `600`. Depois que a lider voltou e reentregou o COMMIT:
+conta 0 com `800` e conta 1 com `700`.
+**Invariante:** soma igual, reservado 0. Respeitado. Ponto de atencao: **o cliente recebeu erro,
+mas a transferencia aconteceu** (Pergunta 3 abaixo).
+
+### Cenario 5 - o bloqueio do 2PC
+
+**Fiz:** igual ao cenario 3, mas com `docker update --restart=no` na Agencia 2 antes da
+transferencia, para ela cair e nao voltar sozinha (mais confiavel do que correr para dar
+`docker compose stop` antes do reinicio automatico).
+**Esperava:** participantes bloqueados, reserva presa, saque do valor reservado recusado; ao
+subir o coordenador, o bloqueio termina.
+**Observei:** a Agencia 2 ficou `Exited (1)`. A conta 0 ficou com `saldo 800, reservado 100,
+disponivel 700`, e o saque de 800 foi recusado com `"Saldo insuficiente. Disponivel: 700.0 ..."`.
+O `transacoes.py` mostrou as duas participacoes `PREPARADO <- EM DUVIDA` e a Agencia 2 fora do ar;
+os participantes registraram `2PC_BLOQUEADA_AGUARDANDO_COORDENADOR {'coordenador': 2}`.
+
+Enquanto isso, o Bully elegeu a Agencia 1, e uma **nova** transferencia de 50 (0 -> 1) foi
+coordenada por ela com sucesso (200, `"coordenador": 1`): o sistema continua funcionando para o
+dinheiro que nao esta em duvida, mas os 100 reservados seguem presos. Depois de
+`docker compose start agencia-2`, ela presumiu ABORT, os participantes resolveram por consulta e
+a reserva foi liberada.
+**Invariante:** durante o bloqueio a soma nao pode ser conferida (uma agencia fora do ar), mas
+nenhum saldo mudou indevidamente; depois, soma igual e reservado 0. Respeitado. O saque foi
+recusado com 400, e nao 422 como no roteiro: e o codigo que o saque usa desde o Sprint 1.
+
+### Algo que nao se comportou como o esperado: o Bully nao convergia com a lider fora
+
+Na primeira execucao do cenario 5, durante o bloqueio, a Agencia 0 dizia que a lider era a 0 e a
+Agencia 1 dizia que era a 1 - dois lideres ao mesmo tempo. Investigando:
+- a Agencia 1 vencia a eleicao, mas o anuncio `/bully/coordenador` para a Agencia 0 falhava com
+  `ConnectTimeout`, embora a Agencia 0 estivesse no ar;
+- a causa: em containers, a busca DNS pelo nome de uma agencia **parada** (`agencia-2`) nao
+  falha na hora - a resposta leva ~4 s. O httpx resolve nomes em threads do executor padrao do
+  asyncio, e a thread continua presa depois que a requisicao desiste pelo timeout de 1 s. Com o
+  heartbeat, as eleicoes repetidas, a consulta dos participantes em duvida e a reentrega, todos
+  batendo na agencia parada, o pool esgotava e ate a busca de `agencia-0` ficava na fila,
+  estourando o timeout.
+
+Isso nao aparecia no Sprint 3 porque, em `127.0.0.1`, uma agencia parada recusa a conexao na hora.
+Correcao (commit `fix(docker)`): `dns_opt: timeout:1, attempts:1` no compose (a busca falha em
+~1 s) e um executor de 64 threads na agencia. Depois disso o failover converge para a Agencia 1 em
+poucos segundos, e o cenario 5 foi refeito. Tambem passei a fazer uma agencia rejeitar o anuncio de
+uma lider com id menor que o seu (ela inicia uma eleicao), para que dois lideres nao convivam.
+
+### Perguntas - Parte D (secao 8.7)
+
+#### 1. No cenario 2, o coordenador decidiu ABORT, mas o participante tinha votado SIM em disco. Por que nao ha inconsistencia?
+
+Porque o SIM e uma promessa de **aceitar** o que o coordenador decidir, nao uma decisao. Votar
+SIM so diz "consigo fazer COMMIT, se mandarem"; o participante continua obrigado a aplicar
+qualquer das duas. O coordenador nunca recebeu o SIM e, pela regra, timeout conta como NAO: decidiu
+ABORT e gravou. A decisao gravada no coordenador e a unica verdade. O participante, ao voltar,
+encontra a participacao `PREPARADO` no disco, sabe que esta em duvida e pergunta
+(`GET /2pc/status/{txId}`); a resposta ABORT libera a reserva. Mesmo que ele nao perguntasse, a
+reentrega do coordenador entregaria o ABORT. A inconsistencia so existiria se ele decidisse
+sozinho.
+
+#### 2. No cenario 5, o dinheiro preso e falha de safety ou de liveness?
+
+De **liveness** (progresso). Safety e "nada de ruim acontece": nenhuma agencia aplicou COMMIT
+enquanto outra aplicou ABORT, nenhum dinheiro foi criado ou destruido, o saque que gastaria o valor
+prometido foi recusado. Tudo isso continuou valendo durante o bloqueio. O que falhou foi "algo de
+bom acaba acontecendo": a transacao nao terminou enquanto o coordenador estava fora, e os 100
+ficaram indisponiveis. E uma escolha consciente do 2PC: diante da duvida, ele prefere travar
+(preservar safety) a arriscar uma decisao errada. Quando o coordenador voltou, o progresso foi
+retomado sem nenhuma correcao manual.
+
+#### 3. No cenario 4, o cliente recebeu erro, mas a transferencia se completou. Isso e aceitavel num banco?
+
+Do ponto de vista do dinheiro, sim: o estado final e correto e atomico. Do ponto de vista do
+cliente, so e aceitavel se ele tiver como descobrir o resultado real - senao, vendo "erro", ele
+repete a transferencia e paga duas vezes. Um 503 aqui significa "resultado desconhecido", nao
+"falhou".
+
+O que a API pode oferecer:
+- **identificador da transacao antes do resultado**: o cliente gera o `txId` (ou um
+  `Idempotency-Key`) antes de enviar; ao receber erro, consulta o resultado por esse id em vez de
+  repetir. O `Idempotency-Key` ja existe desde o Sprint 1; o passo seguinte e o coordenador usar
+  essa chave como `txId`, para que um reenvio caia na mesma transacao;
+- **comprovante consultavel por txId**: e o que a Parte F entrega - `GET /comprovantes/{txId}` no
+  API Gateway devolve COMMIT ou ABORT. Para cobrir o cenario 4, o cliente precisa conhecer o txId
+  mesmo quando a resposta se perde, o que reforca o item anterior;
+- uma rota `GET /transferencias/{txId}` nas agencias, que pergunta o status a lider (o mesmo
+  `/2pc/status` usado pelos participantes em duvida).
+
+#### 4. Se a lider cair e o Bully eleger outra, quem resolve as transacoes em andamento da antiga?
+
+Ninguem alem da propria lider antiga, quando voltar. O codigo deste roteiro **nao** cobre a
+transferencia dessa responsabilidade: o estado da coordenacao (votos, decisao) esta so no disco da
+lider antiga, e cada participacao grava o id do **seu** coordenador, que e para quem ela pergunta -
+nao para a lider atual. Isso apareceu no cenario 5: a Agencia 1 virou lider e coordenou
+transferencias novas normalmente, mas os participantes continuaram aguardando a Agencia 2.
+
+A nova lider tambem nao poderia simplesmente presumir ABORT por conta propria: se a antiga ja
+tinha gravado COMMIT e entregue a um participante (cenario 4), abortar no outro quebraria a
+atomicidade. Faltaria: (1) **replicar o log do coordenador** (decisoes) entre as agencias antes de
+comunicar a decisao, para a nova lider saber o que foi decidido - na pratica, um log replicado por
+consenso (Raft/Paxos); ou (2) um **protocolo de terminacao cooperativo**: a nova lider pergunta a
+todos os participantes da transacao; se algum ja recebeu a decisao, ela e repassada; se algum votou
+NAO ou nem preparou, aborta-se com seguranca. So quando todos votaram SIM e nenhum sabe a decisao e
+que ainda e preciso esperar a lider antiga - o bloqueio que so o 3PC ou o consenso eliminam.
+
+---
+
+## Parte E - Observabilidade (secao 9.3)
+
+O `transacoes.py` (versao Python do `transacoes.js`) consulta `GET /2pc/transacoes` nas 3 agencias.
+Por padrao, mostra so o que esta em andamento (coordenacoes `PREPARANDO`/`DECIDIDA` e participacoes
+`PREPARADO`, marcadas como `<- EM DUVIDA`) e resume as concluidas numa contagem; `--todas` lista
+tudo. No fim, soma saldos e reservas das 3 agencias para conferir o invariante.
+
+```powershell
+cd agencia
+python transacoes.py --todas
+```
+
+Depois de uma transferencia bem-sucedida (0 -> 1): a Agencia 2 aparece como coordenador com
+`estado=CONCLUIDA decisao=COMMIT`; a Agencia 0 como participante `DEBITO conta 0` e a Agencia 1 como
+participante `CREDITO conta 1`, ambas `COMMITADO`. Durante o bloqueio, os participantes aparecem
+`PREPARADO <- EM DUVIDA` e o coordenador "fora do ar".
+
+### 1. O estado das transacoes so cresce. E um problema? Que politica de limpeza?
+
+Sim. Aqui o arquivo inteiro e reescrito a cada mudanca, entao o custo de cada gravacao cresce com o
+historico: depois de milhoes de transferencias, cada `fsync` gravaria gigabytes. A memoria tambem
+cresce sem limite.
+
+Politica proposta:
+- **Participante**: pode esquecer uma participacao `COMMITADO`/`ABORTADO` depois de aplicada - ela
+  nao tem mais efeito pendente. Convem manter por um tempo (ex.: 24 h) para continuar respondendo a
+  reentregas atrasadas de forma idempotente. Uma participacao `PREPARADO` **nunca** pode ser apagada.
+- **Coordenador**: pode apagar uma coordenacao `CONCLUIDA` (todos confirmaram). O cuidado vem do
+  aborto presumido: se um participante perguntar por uma transacao apagada, a resposta sera
+  "desconhecida -> ABORT". So e seguro apagar quando nenhum participante pode mais perguntar, ou
+  seja, quando todos ja confirmaram a decisao - por isso o estado `DECIDIDA` nunca e limpo. Para
+  COMMIT isso e essencial: apagar um COMMIT antes de todos confirmarem faria um participante
+  atrasado ouvir ABORT.
+- Com o outbox, a coordenacao tambem so pode sair depois de `eventoPublicado`.
+- Num sistema real: log append-only com compactacao/checkpoint, em vez de reescrever o arquivo.
+
+### 2. Em que situacao o vetor ajuda a entender uma falha do 2PC que o horario de parede nao ajudaria?
+
+Ao juntar os logs das 3 agencias para entender "quem soube o que, antes de que". No cenario 2, o
+`2PC_VOTO_SIM` da Agencia 0 tem `[9, 8, 21]`: o 21 na posicao da Agencia 2 diz que esse voto **ja
+sabia** do `PREPARAR` enviado pela coordenadora. Um `2PC_RESOLVIDA_POR_CONSULTA` com a posicao 2
+maior ou igual a do vetor da decisao prova que a resposta recebida veio depois da decisao; dois
+eventos com vetores incomparaveis provam que nenhum influenciou o outro (por exemplo, os votos das
+Agencias 0 e 1 na mesma transacao). O horario de parede nao da essas garantias: os relogios das
+maquinas podem divergir, e timestamps de maquinas diferentes podem empatar ou se inverter. Ao
+investigar uma inconsistencia, a pergunta e justamente "o participante aplicou COMMIT depois de a
+decisao existir?", e so a relacao aconteceu-antes responde isso.
+
+O cenario 2 mostra o outro lado: como o vetor reinicia em zero, depois de uma queda ele deixa de
+ser confiavel (Pergunta 3 da Parte A).
+
+---
+
+## Parte F - Nuvem local com LocalStack (secoes 10.6 e 10.7)
+
+Implementacao:
+- `agencia/src/services/eventos_nuvem.py`: publica `{txId, resultado, idOrigem, idDestino, valor,
+  coordenador, decididaEm}` no topico SNS, com boto3 numa thread (`asyncio.to_thread`), timeout de
+  2 s e sem retentativas do SDK. Falha so gera `NUVEM_PUBLICACAO_FALHOU`; a resposta ao cliente nao
+  espera a publicacao;
+- `serverless/gerar-comprovante/handler.py` (Python): S3 `comprovantes/{txId}.json` + item no
+  DynamoDB com `attribute_not_exists(txId)`; devolve `batchItemFailures`;
+- `serverless/consultar-comprovante/handler.py` (Python), a segunda funcao: le o indice no
+  DynamoDB (404 se nao existir) e o comprovante completo no S3; exposta pelo API Gateway em
+  `GET /comprovantes/{txId}` (integracao `AWS_PROXY`). Com a tag `_custom_id_` o id da API e
+  sempre `iceibank`, entao a URL e fixa:
+  `http://localhost:4566/_aws/execute-api/iceibank/prod/comprovantes/{txId}`;
+- `localstack/init.sh`: montado em `/etc/localstack/init/ready.d`, roda sozinho toda vez que o
+  LocalStack fica pronto (ele nao guarda estado entre reinicios). Ele mesmo empacota as funcoes
+  (`zipfile` do Python dentro do container), entao o passo `Compress-Archive` do roteiro nao e
+  necessario. E idempotente (se a funcao ja existe, nao faz nada).
+
+Para subir: definir `LOCALSTACK_AUTH_TOKEN` e `SNS_TOPIC_ARN` no `.env` (ver `.env.example`) e
+rodar `docker compose --profile nuvem up -d`. A imagem atual do LocalStack exige o token de
+autenticacao; sem ele o container encerra com "License activation failed".
+
+As duas Lambdas foram testadas fora do LocalStack, com S3/DynamoDB emulados em memoria (moto): lote
+com uma mensagem valida, uma invalida e uma no envelope do SNS -> `batchItemFailures` so com a
+invalida; a mesma mensagem processada de novo -> sem erro e sem item duplicado; consulta de um
+txId existente -> 200, inexistente -> 404.
+
+Com `SNS_TOPIC_ARN` definido e o LocalStack parado, a transferencia concluiu normalmente (200,
+`COMMIT`) e a coordenadora registrou `NUVEM_PUBLICACAO_FALHOU {'erro': 'EndpointConnectionError'}`.
+A nuvem esta fora do caminho critico.
+
+**O comprovante daquela transferencia existe quando o LocalStack volta?** Pelo roteiro original,
+nao: a publicacao era uma tentativa unica, e o LocalStack ainda volta vazio. Aqui, sim, por causa
+da funcionalidade adicional (outbox): o evento ficou marcado como pendente no disco da coordenadora
+e e republicado a cada 5 s ate o SNS confirmar; quando o LocalStack volta e o `init.sh` recria os
+recursos, o comprovante e gerado (print `outbox-comprovante.png`).
+
+### 1. Onde a idempotencia da Lambda e garantida? Cenario concreto de mensagem repetida.
+
+Em dois lugares de `gerar-comprovante/handler.py`: a chave do objeto no S3 e o proprio txId
+(`comprovantes/{txId}.json`), entao gravar de novo sobrescreve o mesmo comprovante em vez de criar
+outro; e o `put_item` no DynamoDB tem `ConditionExpression="attribute_not_exists(txId)"` - a
+segunda gravacao falha com `ConditionalCheckFailedException`, que e tratada como sucesso.
+
+Cenarios concretos de duplicata, todos possiveis aqui:
+- a Lambda grava no S3 e no DynamoDB, mas estoura o timeout (ou o container da Lambda morre) antes
+  de devolver: a mensagem nunca e apagada da fila e volta a ficar visivel depois do visibility
+  timeout, sendo entregue de novo;
+- do lado do produtor: com o outbox, se a coordenadora cair depois de o SNS aceitar o evento e antes
+  de gravar `eventoPublicado = true`, ela publica de novo ao voltar - o mesmo txId chega duas vezes
+  por design;
+- SNS e SQS padrao sao "pelo menos uma vez": a propria infraestrutura pode entregar duas vezes.
+
+### 2. Por que `batchItemFailures` em vez de lancar excecao?
+
+Lancar excecao diz ao servico "o lote inteiro falhou": todas as mensagens voltam para a fila,
+inclusive as que ja foram processadas com sucesso. Elas seriam reprocessadas (custo e duplicatas,
+que so nao causam dano porque a funcao e idempotente) e, se uma mensagem for permanentemente
+invalida, ela derruba o lote toda vez: as boas que vierem junto com ela ficam presas na fila. Com
+`batchItemFailures` (e `ReportBatchItemFailures` no event source mapping), so os ids listados
+voltam; as demais sao removidas. Combinado com uma dead-letter queue, a mensagem venenosa iria para
+la depois de N tentativas, sem atrapalhar as outras.
+
+### 3. Se a coordenadora cair entre gravar a decisao e publicar, o comprovante nunca e gerado. E aceitavel? Outbox.
+
+Para uma notificacao "melhor esforco", talvez; para um comprovante bancario, nao: a transferencia
+aconteceu e o cliente nao consegue prova-la, justamente no caso (queda) em que mais precisaria
+(Pergunta 3 da Parte D). E o problema classico de "dual write": gravar no disco e publicar no SNS
+sao duas escritas em sistemas diferentes, sem transacao entre elas.
+
+O padrao outbox resolve transformando as duas escritas em uma: o evento a publicar e gravado **na
+mesma transacao local** que a mudanca de estado (a "caixa de saida"), e um processo separado le a
+caixa e publica, marcando como enviado so depois da confirmacao. Foi a funcionalidade adicional
+deste sprint (secao abaixo): o campo `eventoPublicado: false` e gravado junto com a decisao, no
+mesmo `salvar()` atomico. Se a coordenadora cair depois de decidir, o evento pendente esta no
+disco; ao voltar, o laco do outbox o publica. O que o outbox nao garante e "exatamente uma vez":
+entre publicar e marcar pode haver queda, e o evento sai de novo - por isso o consumidor (Lambda)
+precisa ser idempotente.
+
+### 4. Containers (coordenacao) x serverless (comprovante). Por que o 2PC seria ma ideia numa funcao serverless?
+
+| | Containers (agencias) | Serverless (comprovante) |
+|---|---|---|
+| Escala | manual ou por regra; capacidade paga mesmo ociosa | automatica, por evento, ate zero |
+| Custo | por hora ligada | por invocacao e duracao; quase zero com pouco trafego |
+| Estado | processo de vida longa, disco (volume), memoria entre requisicoes | sem estado entre invocacoes; tudo vai para S3/DynamoDB |
+| Latencia de partida | sobe uma vez; requisicoes rapidas | cold start na primeira invocacao |
+| Controle | rede, portas, processos em segundo plano | so o handler; tempo maximo por execucao |
+
+O comprovante combina com serverless: e acionado por evento, sem estado proprio, idempotente, pode
+atrasar alguns segundos e tem trafego irregular. A coordenacao combina com container: precisa de
+memoria e disco que sobrevivam entre requisicoes, de tarefas em segundo plano (reentrega, consulta
+de duvidas, heartbeat do Bully, outbox) e de identidade estavel (a lider e "a Agencia 2", com URL
+propria).
+
+O 2PC numa funcao serverless quebra quase todas as suas hipoteses: o participante precisa lembrar
+a promessa entre a fase 1 e a 2 (a funcao nao tem disco duravel nem garantia de ser a mesma
+instancia); o coordenador precisa existir depois da decisao para reentregar e responder
+`/2pc/status` (a funcao termina ao devolver a resposta e tem tempo maximo de execucao); a
+recuperacao "ao subir" nao existe; e o 2PC segura reservas enquanto espera, o que combinado com
+cold starts e limites de concorrencia aumenta a janela de bloqueio. Daria para externalizar todo o
+estado num banco (DynamoDB) e usar uma maquina de estados (Step Functions) - mas ai ja se esta
+reconstruindo um coordenador, e o caminho natural na nuvem passa a ser Saga.
+
+### 5. Um aspecto em que a AWS real pode se comportar diferente do LocalStack
+
+- **Permissoes (IAM)**: o LocalStack, por padrao, nao aplica as politicas. O papel `lambda-role` do
+  `init.sh` nao concede nenhuma permissao de S3, DynamoDB ou SQS, e mesmo assim tudo funciona no
+  emulador. Na AWS real, a Lambda falharia com `AccessDenied` no `put_object`, o event source
+  mapping nao conseguiria ler a fila, e o SNS nao entregaria na SQS sem uma *queue policy*
+  permitindo o topico. So se descobre isso implantando de verdade.
+- **Limites e latencia**: cold starts, limite de concorrencia por conta, throttling do DynamoDB e
+  latencia entre servicos sao diferentes (e muito mais variaveis) do que num container local.
+- **Custos**: no LocalStack o outbox republicando a cada 5 s e de graca; na AWS, um laco desses
+  contra um topico com erro de permissao vira cobranca e ruido de log.
+- **Nomes globais**: nomes de bucket sao globais na AWS (`iceibank-comprovantes` pode ja existir em
+  outra conta), e a URL do API Gateway nao e fixa como a do `_custom_id_` do LocalStack.
+
+---
+
+## Funcionalidade adicional - padrao outbox para os comprovantes (secao 2.1)
+
+### O que ela faz
+
+Garante que nenhum evento de comprovante se perca, mesmo se a coordenadora cair entre decidir e
+publicar, ou se a nuvem estiver fora do ar no momento da decisao:
+1. Ao gravar a decisao, o coordenador grava junto, no mesmo `salvar()` atomico, o campo
+   `eventoPublicado: false` na coordenacao (`coordenador.py`, metodo `_decidir`). Isso vale
+   tambem para o aborto presumido da recuperacao.
+2. Logo depois, tenta publicar em segundo plano (fora do caminho critico, como no roteiro).
+3. So quando o SNS confirma, marca `eventoPublicado: true` e grava.
+4. Um laco do coordenador (`_laco_outbox`, a cada `INTERVALO_OUTBOX_MS`, padrao 5 s) republica
+   tudo que estiver pendente. Ele so roda com `SNS_TOPIC_ARN` definido.
+5. Para nao inundar o log enquanto a nuvem esta fora, a falha e registrada so na primeira tentativa
+   de cada transacao; o sucesso de um reenvio aparece como `NUVEM_EVENTO_PUBLICADO {'viaOutbox': True}`.
+
+Entrega "pelo menos uma vez": se a agencia cair entre publicar e marcar, o evento sai de novo; a
+Lambda `gerar-comprovante` e idempotente por txId, entao o resultado e o mesmo. Teste:
+`test_outbox_publica_o_que_ficou_pendente` (nuvem fora -> pendente sobrevive ao reinicio ->
+nuvem volta -> publicado uma vez).
+
+### Por que escolhi implementa-la
+
+Porque fecha o buraco que o proprio roteiro aponta (Pergunta 3 da Parte F) e porque e o mesmo
+problema de fundo do sprint: duas escritas que precisam acontecer juntas, em sistemas diferentes.
+O 2PC resolve isso para o debito e o credito; o outbox resolve para "decidir" e "notificar", sem
+colocar a nuvem no caminho critico. Tambem melhora a resposta do cenario 4 da Parte D: o cliente
+que recebeu 503 tem a garantia de que o comprovante do seu txId vai existir.
+
+### Evidencia
+
+`evidencias/sprint4/outbox-comprovante.png` (cenario `nuvem` do script): transferencia com o
+LocalStack parado (`NUVEM_PUBLICACAO_FALHOU`), `docker compose start localstack`, e o comprovante
+daquele txId respondendo 200 na API depois que o outbox o republicou.
+
+De apoio (nao conta como a funcionalidade adicional): os prazos do 2PC sao configuraveis por
+variavel de ambiente (`TIMEOUT_2PC_MS`, `INTERVALO_REENTREGA_MS`, `INTERVALO_RESOLUCAO_MS`).
+
+---
+
+## Decisoes de design do Sprint 4
+
+### Toda transferencia passa pelo 2PC, inclusive dentro da mesma agencia
+
+Mesmo com origem e destino na mesma agencia, a lider coordena e a agencia participa duas vezes
+(chave `txId:tipo`). Um unico caminho e mais facil de testar e de recuperar do que dois.
+
+### Recuperacao antes de aceitar requisicoes
+
+`recuperar()` roda no `lifespan` do FastAPI antes do `yield`, ou seja, antes de o uvicorn aceitar a
+primeira conexao: nenhum participante consegue perguntar o status de uma transacao que a
+coordenadora ainda nao resolveu.
+
+### `os._exit(1)` na injecao de falhas
+
+`sys.exit` levanta uma excecao que o FastAPI capturaria e transformaria em resposta 500 - nao seria
+uma queda. `os._exit` encerra o processo sem responder, sem `finally`, como uma queda de verdade. A
+falha injetada acontece uma unica vez (um marcador no volume impede que ela se repita a cada
+reinicio).
+
+### RabbitMQ opcional
+
+Com o 2PC, o credito entre agencias deixou de passar pelo RabbitMQ. O consumidor e a dead-letter
+queue do Sprint 2 continuam no codigo e sobem se `RABBITMQ_URL` estiver definida (para escoar
+creditos antigos que ainda estejam na fila); sem ela, a agencia sobe normalmente.
+
+### Saldo da origem na resposta
+
+O frontend web usa `saldoOrigem` na resposta da transferencia. Como a agencia que recebe o pedido
+pode nao ser a dona da conta, o participante do debito devolve as contas afetadas na resposta do
+`decidir`, e o coordenador repassa esse saldo no resumo.
+
+---
+
+## Regressao dos sprints anteriores
+
+| Verificacao | Resultado |
+|---|---|
+| Testes (`python -m pytest tests/`) | 40 passaram (inclui 10 novos do 2PC) |
+| Login JWT e `GET /contas/0` sem token | ok / 401 (rotas publicas continuam com JWT) |
+| `GET /bully/lider` sem token | 200 (continua publica para o app) |
+| Eleicao inicial com as 3 agencias subindo juntas no compose | todas convergem para a Agencia 2 |
+| Failover com a lider parada | as Agencias 0 e 1 elegem a 1 (depois da correcao de DNS) |
+| Sincronizacao offline de transferencia (`POST /contas/{id}/sincronizar`) | agora passa pelo 2PC; teste adaptado |
+| Frontend web (`tsc --noEmit`) | compila; mensagem de transferencia atualizada para o 2PC |
+
+Contrato com os clientes: a resposta de `POST /transferencias` manteve `mensagem`, `escopo`,
+`agenciaDestino`, `saldoOrigem` e `timestampVetorial`, e ganhou `txId`, `resultado`, `coordenador`,
+`motivos` e `pendentesDeConfirmacao`. O ABORT chega como 422 com `detail.erro`, que o app Flutter e
+o frontend ja exibem como mensagem de erro; o 503 cai no mesmo tratamento. `GET /contas/{id}` ganhou
+`reservado` e `disponivel`, campos que os clientes ignoram.
+
+---
+
+## Declaracao de uso de IA (Sprint 4)
+
+(preencher)
 
 ---
 
