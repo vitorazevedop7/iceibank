@@ -19,6 +19,7 @@ from src.controllers import transferencias_controller
 from src.routes import router
 from src.services import Mensageria, RegistroEventos, RelogioVetorial, ServicoBully
 from src.services.armazenamento import EstadoDuravel
+from src.services.participante import Participante
 
 
 def criar_app(id_agencia: int) -> FastAPI:
@@ -51,6 +52,9 @@ def criar_app(id_agencia: int) -> FastAPI:
 
         # Sprint 3: eleicao inicial + heartbeat. Roda em segundo plano porque o
         # uvicorn so comeca a aceitar conexoes depois que este trecho chega ao yield.
+        # Sprint 4: participante em duvida pergunta ao coordenador periodicamente.
+        app.state.participante.iniciar_resolucao()
+
         bully = app.state.bully
         tarefa_bully = asyncio.create_task(bully.iniciar())
         print(
@@ -61,6 +65,7 @@ def criar_app(id_agencia: int) -> FastAPI:
         yield
         tarefa_bully.cancel()
         await bully.encerrar()
+        await app.state.participante.encerrar()
         if mensageria is not None:
             await mensageria.fechar()
 
@@ -99,6 +104,10 @@ def criar_app(id_agencia: int) -> FastAPI:
         app.state.registro,
         timeout_ms=config.BULLY_TIMEOUT_MS,
         intervalo_heartbeat_ms=config.BULLY_INTERVALO_MS,
+    )
+
+    app.state.participante = Participante(
+        id_agencia, app.state.relogio, app.state.registro, app.state.persistencia
     )
 
     app.include_router(router)

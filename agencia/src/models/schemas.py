@@ -91,3 +91,27 @@ class SincronizarRequest(BaseModel):
     valor: float = Field(gt=0)
     vetorConhecido: list[int] = Field(**_VETOR)
     idDestino: int | None = Field(default=None, ge=0, description="Obrigatorio em TRANSFERENCIA")
+
+
+# --- Sprint 4: Two-Phase Commit -----------------------------------------------
+
+
+class OperacaoTx(BaseModel):
+    """O que um participante faz numa transacao: debitar ou creditar uma conta sua."""
+
+    tipo: Literal["DEBITO", "CREDITO"]
+    idConta: int = Field(ge=0)
+    valor: float = Field(gt=0)
+
+
+class PrepararRequest(BaseModel):
+    txId: str = Field(min_length=1)
+    operacao: OperacaoTx
+    coordenador: int = Field(ge=0, lt=config.NUMERO_AGENCIAS)
+    vetorEnvio: list[int] | None = Field(default=None, **_VETOR)
+
+
+class DecidirRequest(BaseModel):
+    txId: str = Field(min_length=1)
+    decisao: Literal["COMMIT", "ABORT"]
+    vetorEnvio: list[int] | None = Field(default=None, **_VETOR)

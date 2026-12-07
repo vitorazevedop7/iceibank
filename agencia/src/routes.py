@@ -8,13 +8,15 @@ from fastapi import APIRouter, Depends, Header, Request
 
 from src.auth import usuario_autenticado
 from src.auth.interna import autenticacao_interna
-from src.controllers import auth_controller, contas_controller
+from src.controllers import auth_controller, contas_controller, protocolo_controller
 from src.controllers import transferencias_controller as transferencias
 from src.models import (
     CriarContaRequest,
+    DecidirRequest,
     LoginRequest,
     MensagemCoordenador,
     MensagemEleicao,
+    PrepararRequest,
     SincronizarRequest,
     TokenResponse,
     TransferenciaRequest,
@@ -133,6 +135,26 @@ async def rota_coordenador(dados: MensagemCoordenador, request: Request):
 async def rota_lider(request: Request):
     estado = _estado(request)
     return {"idAgencia": estado.id_agencia, "liderAtual": estado.bully.obter_lider_atual()}
+
+
+# --- Sprint 4: Two-Phase Commit (rotas internas, com token) -----------------
+
+_INTERNA = [Depends(autenticacao_interna)]
+
+
+@router.post("/2pc/preparar", tags=["2pc"], dependencies=_INTERNA)
+async def rota_preparar(dados: PrepararRequest, request: Request):
+    return await protocolo_controller.preparar(dados, _estado(request))
+
+
+@router.post("/2pc/decidir", tags=["2pc"], dependencies=_INTERNA)
+async def rota_decidir(dados: DecidirRequest, request: Request):
+    return await protocolo_controller.decidir(dados, _estado(request))
+
+
+@router.get("/2pc/transacoes", tags=["2pc"], dependencies=_INTERNA)
+async def rota_transacoes(request: Request):
+    return await protocolo_controller.transacoes(_estado(request))
 
 
 # --- Rota utilitaria (publica) ---------------------------------------------
