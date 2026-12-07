@@ -109,13 +109,13 @@ export function useBanco(agencia: number, aoFalhar: (erro: unknown) => void) {
                 `${saldo} | ${vetor}`,
             }
           }
-          // Sprint 2: entre agencias, a resposta so confirma a PUBLICACAO no RabbitMQ.
-          // O credito e aplicado depois, quando a agencia de destino consumir a mensagem.
+          // Sprint 4: entre agencias, a transferencia e um 2PC coordenado pela lider.
+          // O 200 so chega depois do COMMIT: debito e credito ja foram decididos juntos.
           return {
             tipo: 'sucesso',
             texto:
-              `Transferencia de R$ ${valor.toFixed(2)} publicada para a Agencia ${r.agenciaDestino}; ` +
-              `o credito sera aplicado de forma assincrona. ${saldo} | ${vetor}`,
+              `Transferencia de R$ ${valor.toFixed(2)} para a Agencia ${r.agenciaDestino} concluida via 2PC ` +
+              `(coordenada pela Agencia ${r.coordenador}, tx ${r.txId?.slice(0, 8)}). ${saldo} | ${vetor}`,
           }
         },
       ),

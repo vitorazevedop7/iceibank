@@ -20,6 +20,10 @@ export interface ResultadoTransferencia {
   timestampVetorial: number[]
   idMensagem?: string
   repetida?: boolean
+  // Sprint 4: resultado do 2PC
+  txId?: string
+  resultado?: 'COMMIT' | 'ABORT'
+  coordenador?: number
 }
 
 export interface StatusAgencia {
