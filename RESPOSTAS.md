@@ -520,6 +520,14 @@ Com `SNS_TOPIC_ARN` definido e o LocalStack parado (`docker compose stop localst
 transferencia concluiu normalmente (200, `COMMIT`) e a coordenadora registrou
 `NUVEM_PUBLICACAO_FALHOU {'erro': 'EndpointConnectionError'}`. A nuvem esta fora do caminho critico.
 
+Cenarios da Parte D com a nuvem ativa (item 10 da secao 10.6): na rodada que gerou os prints, o
+LocalStack e o `SNS_TOPIC_ARN` estavam ativos durante todos os cenarios. O comportamento e o
+invariante foram os mesmos, e cada transacao gerou seu comprovante depois da decisao, inclusive as
+abortadas pelas quedas: no `comprovante-s3-dynamo.png` aparecem os ABORT `5dcd1c82-...` (cenario
+2, participante caiu depois de votar), `3c4955d0-...` (cenario 3, aborto presumido) e
+`5c204eb2-...` (cenario 5, bloqueio), alem do COMMIT `70792796-...` do cenario 4, publicado pela
+coordenadora depois de voltar.
+
 **Algo que nao se comportou como o esperado.** No primeiro teste do outbox, o evento foi
 republicado (`NUVEM_EVENTO_PUBLICADO {'viaOutbox': True}`, `sns.Publish => 200`), mas o comprovante
 nunca apareceu. Os logs do LocalStack mostraram a ordem: `CreateTopic` as 01:37:27.0, o `Publish`
