@@ -1,23 +1,27 @@
 """Parte D - controller de transferencias (local e entre agencias).
 
-Sprint 2: a transferencia entre agencias deixou de ser uma chamada REST direta.
-A agencia de origem publica uma mensagem no RabbitMQ e a agencia de destino a
-consome de forma assincrona (`processar_credito_remoto`).
+Sprint 2: a transferencia entre agencias deixou de ser uma chamada REST direta e
+passou a ir pelo RabbitMQ - debitava a origem e SO DEPOIS publicava o credito. Se a
+agencia caisse (ou a mensagem se perdesse) entre as duas etapas, o dinheiro saia de
+uma conta e nunca chegava na outra.
+
+Sprint 4: a transferencia passou a ser uma transacao distribuida com Two-Phase
+Commit, coordenada pela lider do Bully (services/coordenador.py). O consumidor do
+RabbitMQ (`processar_credito_remoto`) continua aqui para escoar creditos antigos.
 
 Mantem a funcionalidade adicional do Sprint 1: idempotencia via cabecalho
 `Idempotency-Key`, para que o reenvio de uma mesma transferencia nao aplique o
 debito duas vezes.
 """
 
-import uuid
-
+import httpx
 from fastapi import HTTPException, status
 from pydantic import ValidationError
 
 from src import config
 from src.auth import exigir_dono_da_conta
+from src.auth.interna import cabecalhos_internos
 from src.models import MensagemCredito, TransferenciaRequest
-from src.services.mensageria import routing_key_credito
 
 # Marcador de operacao ainda em andamento no cache de idempotencia.
 _EM_ANDAMENTO = object()
@@ -67,150 +71,101 @@ async def transferir(
 
 
 async def executar_transferencia(dados: TransferenciaRequest, estado) -> dict:
-    conta_origem = estado.contas.get(dados.idOrigem)
-    if conta_origem is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={
-                "erro": f"Conta de origem {dados.idOrigem} nao encontrada nesta agencia."
-            },
-        )
-    if conta_origem.saldo < dados.valor:
+    """Sprint 4: toda transferencia e uma transacao distribuida (2PC).
+
+    Qualquer agencia recebe o pedido do cliente, mas quem COORDENA e sempre a lider
+    eleita pelo Bully. Se esta agencia nao e a lider, encaminha o pedido a ela.
+
+    Respostas ao cliente:
+    - 200: COMMIT - debito e credito aplicados (ou garantidos pela reentrega);
+    - 422: ABORT  - nada foi aplicado; `motivos` diz por que;
+    - 503: sem lider ou coordenador inacessivel - nada foi aplicado, ou o proprio
+           2PC resolvera sozinho (consulte o comprovante pelo txId).
+    """
+    if dados.idOrigem == dados.idDestino:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail={
-                "erro": f"Saldo insuficiente. Saldo atual: {conta_origem.saldo}, "
-                f"valor solicitado: {dados.valor}."
-            },
+            detail={"erro": "Origem e destino devem ser diferentes."},
         )
+
+    lider = estado.bully.obter_lider_atual()
+    if lider is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"erro": "Sem lider eleita no momento. Tente novamente."},
+        )
+
+    if lider == estado.id_agencia:
+        resumo = await estado.coordenador.coordenar(dados.idOrigem, dados.idDestino, dados.valor)
+    else:
+        resumo = await _encaminhar_para_lider(lider, dados)
+
+    if resumo["resultado"] != "COMMIT":
+        _abortada(resumo)
 
     agencia_destino = config.agencia_responsavel(dados.idDestino)
-
-    # --- Caso 1: mesma agencia --------------------------------------------
-    # Debito e credito acontecem no mesmo processo. Nao ha mensagem trocada entre
-    # processos, entao nao ha nada para sincronizar: bastam dois eventos locais.
-    if agencia_destino == estado.id_agencia:
-        conta_destino = estado.contas.get(dados.idDestino)
-        if conta_destino is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail={
-                    "erro": f"Conta de destino {dados.idDestino} nao encontrada nesta agencia."
-                },
-            )
-
-        # O debito vem ANTES de qualquer await: entre a checagem de saldo e o
-        # debito nao pode haver ponto de suspensao, senao outra requisicao (ou o
-        # consumidor de mensagens) poderia intercalar e gastar o mesmo saldo.
-        conta_origem.saldo -= dados.valor
-        ts_debito = await estado.relogio.evento_local()
-        estado.registro.registrar(
-            "TRANSFERENCIA_DEBITO",
-            ts_debito,
-            {"idOrigem": dados.idOrigem, "idDestino": dados.idDestino, "valor": dados.valor},
-        )
-
-        conta_destino.saldo += dados.valor
-        ts_credito = await estado.relogio.evento_local()
-        estado.registro.registrar(
-            "TRANSFERENCIA_CREDITO",
-            ts_credito,
-            {"idOrigem": dados.idOrigem, "idDestino": dados.idDestino, "valor": dados.valor},
-        )
-        return {
-            "mensagem": "Transferencia concluida (mesma agencia).",
-            "escopo": "local",
-            "saldoOrigem": conta_origem.saldo,
-            "timestampVetorial": ts_credito,
-        }
-
-    # --- Caso 2: entre agencias -------------------------------------------
-    # O debito e sempre local, pois esta agencia e a dona da conta de origem.
-    conta_origem.saldo -= dados.valor
-    ts_debito = await estado.relogio.evento_local()
-    estado.registro.registrar(
-        "TRANSFERENCIA_DEBITO",
-        ts_debito,
-        {
-            "idOrigem": dados.idOrigem,
-            "idDestino": dados.idDestino,
-            "valor": dados.valor,
-            "agenciaDestino": agencia_destino,
-        },
+    escopo = (
+        "local" if agencia_destino == config.agencia_responsavel(dados.idOrigem) else "entre-agencias"
     )
-
-    # Em vez de chamar a outra agencia (Sprint 1), publicamos um evento no
-    # RabbitMQ. Regra 2 do relogio vetorial: incrementa a propria posicao e anexa
-    # o vetor inteiro a mensagem.
-    id_mensagem = str(uuid.uuid4())
-    ts_envio = await estado.relogio.ao_enviar()
-    mensagem = {
-        "idMensagem": id_mensagem,
-        "idOrigem": dados.idOrigem,
-        "idConta": dados.idDestino,
-        "valor": dados.valor,
-        "vetorEnvio": ts_envio,
-        "origemAgencia": estado.id_agencia,
+    saldo_origem = resumo.get("saldoOrigem")
+    if saldo_origem is None and dados.idOrigem in estado.contas:
+        saldo_origem = estado.contas[dados.idOrigem].saldo
+    return {
+        "mensagem": f"Transferencia concluida via 2PC (coordenada pela Agencia {resumo['coordenador']}).",
+        "escopo": escopo,
+        "agenciaDestino": agencia_destino,
+        "saldoOrigem": saldo_origem if saldo_origem is not None else 0.0,
+        # Vetor desta agencia DEPOIS da transacao (usado pela sincronizacao offline).
+        "timestampVetorial": await estado.relogio.valor_atual(),
+        **resumo,
     }
 
-    # O envio e registrado antes da publicacao: o evento de envio (regra 2) ja
-    # aconteceu no relogio. Se a publicacao falhar, o estorno vem logo depois.
-    estado.registro.registrar(
-        "TRANSFERENCIA_ENVIADA",
-        ts_envio,
-        {
-            "idMensagem": id_mensagem,
-            "idOrigem": dados.idOrigem,
-            "idDestino": dados.idDestino,
-            "valor": dados.valor,
-            "agenciaDestino": agencia_destino,
-        },
+
+def _abortada(resumo: dict) -> None:
+    motivos = "; ".join(m for m in resumo.get("motivos", []) if m) or "voto NAO"
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        detail={"erro": f"Transferencia abortada (2PC): {motivos}", **resumo},
     )
 
+
+async def _encaminhar_para_lider(lider: int, dados: TransferenciaRequest) -> dict:
+    url = config.url_da_agencia(lider)
     try:
-        await estado.mensageria.publicar(
-            routing_key_credito(agencia_destino), mensagem, id_mensagem
-        )
-    except Exception as erro:
-        # Diferente do Sprint 1, aqui a falha e local e sincrona: o broker recusou
-        # ou nao confirmou a publicacao, entao o credito nao vai acontecer e da
-        # para estornar o debito na hora. (Caso ambiguo: se a confirmacao so
-        # atrasou, a mensagem pode ter chegado ao broker mesmo assim - garantir
-        # atomicidade nesse caso e assunto do Sprint 4.)
-        conta_origem.saldo += dados.valor
-        ts_estorno = await estado.relogio.evento_local()
-        estado.registro.registrar(
-            "TRANSFERENCIA_ESTORNADA",
-            ts_estorno,
-            {
-                "idMensagem": id_mensagem,
-                "idOrigem": dados.idOrigem,
-                "idDestino": dados.idDestino,
-                "valor": dados.valor,
-                "agenciaDestino": agencia_destino,
-                "erro": f"{type(erro).__name__}: {erro}",
-            },
-        )
+        async with httpx.AsyncClient(timeout=15, headers=cabecalhos_internos()) as cliente:
+            resposta = await cliente.post(f"{url}/2pc/coordenar", json=dados.model_dump())
+    except httpx.HTTPError:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={
-                "erro": "Nao foi possivel publicar a transferencia no RabbitMQ. "
-                "O debito foi estornado; tente novamente.",
-                "saldoOrigem": conta_origem.saldo,
+                "erro": "Coordenador indisponivel. Se a transacao chegou a ser decidida, "
+                "o 2PC a completara sozinho; senao, nada foi aplicado. Tente novamente."
             },
         )
+    corpo = resposta.json() if resposta.content else {}
+    if resposta.status_code == 200:
+        return corpo
+    if resposta.status_code == 422 and isinstance(corpo.get("detail"), dict) and "resultado" in corpo["detail"]:
+        return corpo["detail"]
+    if resposta.status_code == 409:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"erro": "A lideranca esta mudando. Nada foi aplicado; tente novamente."},
+        )
+    raise HTTPException(status_code=resposta.status_code, detail=corpo.get("detail", corpo))
 
-    # 200 aqui significa "publicada e confirmada pelo broker", NAO "creditada":
-    # o credito acontece depois, quando a agencia de destino consumir a mensagem.
-    return {
-        "mensagem": f"Transferencia publicada para a Agencia {agencia_destino}; "
-        "o credito sera aplicado de forma assincrona.",
-        "escopo": "entre-agencias",
-        "agenciaDestino": agencia_destino,
-        "saldoOrigem": conta_origem.saldo,
-        "timestampVetorial": ts_envio,
-        "idMensagem": id_mensagem,
-    }
+
+async def coordenar_a_requisicao(dados: TransferenciaRequest, estado) -> dict:
+    """Rota interna: outra agencia pede para esta lider coordenar."""
+    if estado.bully.obter_lider_atual() != estado.id_agencia:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"erro": "Esta agencia nao e a lider."},
+        )
+    resumo = await estado.coordenador.coordenar(dados.idOrigem, dados.idDestino, dados.valor)
+    if resumo["resultado"] != "COMMIT":
+        _abortada(resumo)
+    return resumo
 
 
 class CreditoNaoAplicado(Exception):

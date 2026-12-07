@@ -152,6 +152,16 @@ async def rota_decidir(dados: DecidirRequest, request: Request):
     return await protocolo_controller.decidir(dados, _estado(request))
 
 
+@router.post("/2pc/coordenar", tags=["2pc"], dependencies=_INTERNA)
+async def rota_coordenar(dados: TransferenciaRequest, request: Request):
+    return await transferencias.coordenar_a_requisicao(dados, _estado(request))
+
+
+@router.get("/2pc/status/{tx_id}", tags=["2pc"], dependencies=_INTERNA)
+async def rota_status_tx(tx_id: str, request: Request):
+    return _estado(request).coordenador.status_de(tx_id)
+
+
 @router.get("/2pc/transacoes", tags=["2pc"], dependencies=_INTERNA)
 async def rota_transacoes(request: Request):
     return await protocolo_controller.transacoes(_estado(request))

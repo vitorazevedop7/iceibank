@@ -19,6 +19,7 @@ from src.controllers import transferencias_controller
 from src.routes import router
 from src.services import Mensageria, RegistroEventos, RelogioVetorial, ServicoBully
 from src.services.armazenamento import EstadoDuravel
+from src.services.coordenador import Coordenador
 from src.services.participante import Participante
 
 
@@ -52,7 +53,12 @@ def criar_app(id_agencia: int) -> FastAPI:
 
         # Sprint 3: eleicao inicial + heartbeat. Roda em segundo plano porque o
         # uvicorn so comeca a aceitar conexoes depois que este trecho chega ao yield.
-        # Sprint 4: participante em duvida pergunta ao coordenador periodicamente.
+        # Sprint 4: recuperacao ANTES de aceitar requisicoes - decide o destino das
+        # transacoes que esta agencia coordenava quando caiu (aborto presumido).
+        abortadas = app.state.coordenador.recuperar()
+        await app.state.coordenador.registrar_recuperacao(abortadas)
+        # Reentrega de decisoes pendentes e consulta de quem esta em duvida.
+        app.state.coordenador.iniciar_reentrega()
         app.state.participante.iniciar_resolucao()
 
         bully = app.state.bully
@@ -66,6 +72,7 @@ def criar_app(id_agencia: int) -> FastAPI:
         tarefa_bully.cancel()
         await bully.encerrar()
         await app.state.participante.encerrar()
+        await app.state.coordenador.encerrar()
         if mensageria is not None:
             await mensageria.fechar()
 
@@ -107,6 +114,10 @@ def criar_app(id_agencia: int) -> FastAPI:
     )
 
     app.state.participante = Participante(
+        id_agencia, app.state.relogio, app.state.registro, app.state.persistencia
+    )
+
+    app.state.coordenador = Coordenador(
         id_agencia, app.state.relogio, app.state.registro, app.state.persistencia
     )
 

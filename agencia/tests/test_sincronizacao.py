@@ -6,6 +6,7 @@ conecta ao RabbitMQ nem dispara o Bully: so as rotas HTTP sao exercitadas.
 Executar com:  python -m pytest tests/ -v
 """
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -119,6 +120,15 @@ def test_saque_sem_saldo_e_recusado_sem_alterar_o_vetor(cliente):
 
 
 def test_transferencia_local_pendente(cliente):
+    # Sprint 4: a transferencia passa pelo 2PC. A Agencia 0 e a lider (coordena) e a
+    # unica participante; as chamadas HTTP do coordenador voltam para o proprio app.
+    app = cliente.app
+    app.state.bully.lider_atual = 0
+    app.state.coordenador._cliente = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        headers={"x-token-interno": config.TOKEN_INTERNO},
+    )
+    app.state.coordenador.agencias = [{"id": 0, "url": "http://agencia0"}]
     vetor = ler(cliente)["vetorAtual"]
     resposta = sincronizar(cliente, vetor, "TRANSFERENCIA", 30, idDestino=3)
     assert resposta.status_code == 200
