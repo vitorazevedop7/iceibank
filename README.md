@@ -281,4 +281,4 @@ These are local demo credentials. The JWT secret also has a development default 
 
 ## License
 
-No license file has been added yet.
+[MIT](LICENSE).
