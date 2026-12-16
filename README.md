@@ -1,212 +1,229 @@
 # ICEIBank
 
-> **In English:** a simplified bank split across 3 independent branch servers, built over four
-> sprints for the Distributed Systems course at PUC Minas. Each branch owns a partition of the
-> accounts. Since sprint 4, every transfer is a distributed transaction (two-phase commit)
-> coordinated by the elected leader, with durable state, crash recovery and fault-injection tests;
-> the branches run as Docker containers next to a serverless receipt pipeline (SNS, SQS, Lambda,
-> S3, DynamoDB, API Gateway) emulated with LocalStack. Transfers accept an `Idempotency-Key`, so a
-> retried request never moves money twice. Every operation is stamped with a logical clock
-> (Lamport in sprint 1, vector clocks since sprint 2), the branches elect a leader with the Bully
-> algorithm, and a Flutter app keeps working offline and syncs back, rejecting stale writes by
-> comparing vector clocks. Stack: Python, FastAPI, Docker, LocalStack, React + TypeScript and
-> Flutter, with 40 pytest tests covering the vector clock, leader election, offline sync and 2PC.
+English · [Português](README.pt-BR.md)
 
-Banco simplificado dividido em agências, usado como projeto prático da disciplina de
-Sistemas Distribuídos (PUC Minas). O sistema evolui ao longo de 4 sprints no semestre,
-cada um partindo do código do anterior.
+A simplified bank split across 3 independent branch servers, where every transfer between
+branches is a distributed transaction (two-phase commit) that survives crashes. Individual
+project for the Distributed Systems course at PUC Minas (Brazil), built over four sprints in
+the second half of 2026. Each sprint added one distributed systems concept on top of the
+previous code.
 
-| Sprint | Unidade | Tecnologia | Conceito de Sistemas Distribuídos |
-|--------|---------|-----------|------------------------------------|
-| 1 | U2 - Desenvolvimento Web | API REST / MVC | Relógio lógico de Lamport |
-| 2 | U3 - Comunicação indireta | Mensageria / Pub-Sub | Relógio vetorial |
-| 3 | U4 - Desenvolvimento Móvel | App Flutter | Consenso (eleição de líder) |
-| 4 (atual) | U5 - Computação em Nuvem | Containers | Transações distribuídas (2PC/Saga) |
+| Sprint | Topic | Distributed systems concept |
+|--------|-------|-----------------------------|
+| 1 | REST API, MVC, JWT auth | Lamport logical clock |
+| 2 | Pub/sub messaging (RabbitMQ) | Vector clocks, dead-letter queue |
+| 3 | Flutter mobile app | Leader election (Bully), offline-first sync |
+| 4 | Containers and local cloud | Distributed transactions (2PC), crash recovery |
 
-Respostas às questões e decisões de design de cada sprint: [`RESPOSTAS.md`](RESPOSTAS.md).
+Code identifiers, logs and the design write-up are in Portuguese (for example, `agencia` =
+branch, `coordenador` = coordinator, `participante` = participant, `conta` = account).
 
-## Vídeo de apresentação (Sprint 1)
+## Demo
 
-**Link:** https://drive.google.com/file/d/1Dtzv3RyZx0dm33Ogu5a_OrFzn73XzvO4/view?usp=sharing
+Narrated and captioned demo videos (Google Drive, in Portuguese):
 
-## Vídeo de apresentação (Sprint 2)
+- Sprint 4 (2PC, failure scenarios, blocking, LocalStack pipeline, 6.6 min):
+  https://drive.google.com/file/d/1NA2F528wsA7X-YaOGcXskuA3wmIUNDBf/view?usp=drive_link
+- Sprint 3 (leader election, Flutter app, offline sync, 7.8 min):
+  https://drive.google.com/file/d/1Nv0f63_q6d98vEIBSkjeXeH-HFnOyD9O/view?usp=sharing
+- Sprint 2: https://drive.google.com/file/d/1o0iDUWmXVWTNY_zbuLkg9JuUGPX5-Kyc/view?usp=sharing
+- Sprint 1: https://drive.google.com/file/d/1Dtzv3RyZx0dm33Ogu5a_OrFzn73XzvO4/view?usp=sharing
 
-**Link:** https://drive.google.com/file/d/1o0iDUWmXVWTNY_zbuLkg9JuUGPX5-Kyc/view?usp=sharing
+A cross-branch transfer committed through 2PC. Branch 0 receives the request and forwards it
+to the leader (branch 2), which runs both phases. The logs show votes and decisions stamped
+with vector clocks:
 
-## Vídeo de apresentação (Sprint 3)
+![2PC commit](evidencias/sprint4/2pc-commit.png)
 
-**Link:** https://drive.google.com/file/d/1Nv0f63_q6d98vEIBSkjeXeH-HFnOyD9O/view?usp=sharing
+The Flutter app detecting a stale offline write. A withdrawal queued in airplane mode is
+rejected (HTTP 409) because the account changed on the server in the meantime:
 
-Vídeo sem narração, com legendas explicando cada etapa (7,8 min).
+![Offline sync conflict](evidencias/sprint3/app-conflito.png)
 
-## Vídeo de apresentação (Sprint 4)
+More screenshots, one per scenario, are in [`evidencias/`](evidencias/) (folders
+`sprint1` to `sprint4`).
 
-**Link:** https://drive.google.com/file/d/1NA2F528wsA7X-YaOGcXskuA3wmIUNDBf/view?usp=drive_link
+## Features
 
-Vídeo narrado, com os prints de cada cenário: 2PC, os testes de falha, o bloqueio e a nuvem no LocalStack (6,6 min).
+- Accounts are partitioned (not replicated) across 3 branches: account `id % 3` owns it.
+- Deposit, withdraw and transfer over a JWT-protected REST API, with a React web client and a
+  Flutter mobile client.
+- Any branch accepts a transfer. The elected leader coordinates every transfer as a
+  two-phase commit between the debit branch and the credit branch.
+- Durable state per branch, crash recovery and reproducible fault injection at 4 points of
+  the protocol.
+- Every event is stamped with a vector clock. A log merger rebuilds the causal timeline and
+  lists concurrent event pairs.
+- A serverless receipt pipeline (SNS, SQS, Lambda, S3, DynamoDB, API Gateway) running on
+  LocalStack, fed through a transactional outbox.
 
-## Novidades do Sprint 4
+## Architecture
 
-- **Two-Phase Commit** em toda transferência: a líder do Bully coordena
-  (`agencia/src/services/coordenador.py`) e as agências da conta de origem (DÉBITO) e de destino
-  (CRÉDITO) participam (`participante.py`). Voto SIM reserva o valor e é gravado em disco antes da
-  resposta; a decisão também. Reentrega periódica da decisão, consulta de quem está em dúvida e
-  aborto presumido na recuperação. Fim do defeito do Sprint 2 em que o débito acontecia sem o crédito.
-- **Estado durável** (`services/armazenamento.py`): contas, reservas e transações num único JSON
-  por agência, gravado de forma atômica (temporário + `fsync` + `os.replace`).
-- **Containers**: as 3 agências no `docker-compose.yml`, cada uma com seu volume e
-  `restart: on-failure`. O RabbitMQ passou a ser opcional.
-- **Rotas internas** (`/bully/*` e `/2pc/*`) exigem o cabeçalho `x-token-interno`;
-  `GET /bully/lider` continua público para o app.
-- **Injeção de falhas** reproduzível (`FALHA_2PC_<id>`) e `agencia/transacoes.py`, que mostra o
-  estado das transações em cada agência e confere o invariante (soma dos saldos, reservas).
-- **Nuvem local (LocalStack)**: a coordenadora publica o resultado no SNS; SQS → Lambda
-  `gerar-comprovante` grava o comprovante no S3 e no DynamoDB; Lambda `consultar-comprovante`
-  atrás do API Gateway (`GET /comprovantes/{txId}`). Funcionalidade adicional: **outbox**, para
-  nenhum comprovante se perder se a nuvem estiver fora do ar ou a coordenadora cair.
-
-```
-cliente -> qualquer agencia -> lider (Bully) coordena o 2PC
-                                 |  fase 1: /2pc/preparar  -> agencia do debito / do credito
-                                 |  decisao gravada em disco (outbox: evento pendente junto)
-                                 |  fase 2: /2pc/decidir   -> idem (reentrega ate confirmar)
-                                 v (fora do caminho critico)
-                          SNS -> SQS -> Lambda gerar-comprovante -> S3 + DynamoDB
-cliente <- API Gateway <- Lambda consultar-comprovante <-------------------'
-```
-
-### Como executar (Sprint 4, Docker)
-
-Pré-requisito: Docker Desktop. Na raiz do repositório:
-
-```powershell
-Copy-Item .env.example .env     # edite TOKEN_INTERNO (e, para a nuvem, LOCALSTACK_AUTH_TOKEN)
-docker compose up --build -d    # agencias 0, 1 e 2 em http://localhost:4000..4002
-docker compose --profile nuvem up --build -d   # + LocalStack (o init.sh cria os recursos sozinho)
+```mermaid
+flowchart LR
+    Web[React web client] --> A0
+    App[Flutter app<br/>SQLite cache + offline queue] --> A0
+    subgraph Branches [3 FastAPI branches, Docker Compose]
+        A0[Branch 0] <--> A1[Branch 1]
+        A1 <--> A2[Branch 2<br/>leader]
+        A0 <--> A2
+    end
+    A2 -- "phase 1: prepare / phase 2: decide" --> A0
+    A2 -- "phase 1: prepare / phase 2: decide" --> A1
+    A2 -- "outbox" --> SNS
+    subgraph LocalStack
+        SNS --> SQS --> L1[Lambda: generate receipt] --> S3[(S3 + DynamoDB)]
+        GW[API Gateway] --> L2[Lambda: get receipt] --> S3
+    end
 ```
 
-Comprovante de uma transferência (com o `txId` devolvido por `POST /transferencias`):
-`http://localhost:4566/_aws/execute-api/iceibank/prod/comprovantes/<txId>`.
+1. A client sends `POST /transferencias` to any branch. If that branch is not the leader, it
+   forwards the request to the leader elected by the Bully algorithm.
+2. Phase 1: the leader sends `/2pc/preparar` to the branch that owns the source account
+   (debit) and to the branch that owns the destination account (credit). A participant that
+   votes YES reserves the amount and writes that promise to disk before it answers.
+3. The leader writes the decision (COMMIT or ABORT) to disk. This is the point of no return.
+4. Phase 2: the leader sends `/2pc/decidir` and keeps re-delivering the decision until every
+   participant confirms.
+5. Off the critical path, the result goes to SNS, then SQS, then a Lambda that stores the
+   receipt in S3 and DynamoDB. A second Lambda behind API Gateway serves
+   `GET /comprovantes/{txId}`.
 
-Estado das transações: `cd agencia; python transacoes.py` (lê o `TOKEN_INTERNO` do `.env`).
-Testes: `cd agencia; python -m pytest tests/ -v`. Prints das evidências:
-`agencia/capturar-evidencias-sprint4.ps1` (cenários `base`, `2pc`, `participante`,
-`coordenador`, `commit-apos-queda`, `bloqueio` e `nuvem`).
+Internal routes (`/bully/*` and `/2pc/*`) require a shared `x-token-interno` header.
+`GET /bully/lider` stays public so the app can show the current leader.
 
-Para derrubar uma agência num ponto exato do protocolo (Parte D):
+## Tech stack
+
+- **Backend:** Python 3.12, FastAPI, async httpx, PyJWT (HS256), aio-pika (RabbitMQ), boto3
+- **Infrastructure:** Docker Compose (one container and one volume per branch,
+  `restart: on-failure`), LocalStack (SNS, SQS, Lambda, S3, DynamoDB, API Gateway),
+  RabbitMQ on CloudAMQP or a local container
+- **Web client:** React, TypeScript, Vite
+- **Mobile client:** Flutter, SQLite for the local cache and the pending-operation queue
+- **Tests:** pytest
+
+## Key engineering decisions
+
+**Two-phase commit coordinated by the Bully leader**
+(`agencia/src/services/coordenador.py`, `participante.py`). In sprint 2, a cross-branch
+transfer debited locally and published the credit to RabbitMQ. If the credit failed, the
+debit stayed and money disappeared. Sprint 4 replaced that with 2PC, so a transfer either
+applies on both branches or on neither. The same branch can be coordinator and participant
+at once, and a transfer between two accounts of the same branch also runs through 2PC.
+
+**Votes and decisions are durable.** A participant writes its YES vote, with the reserved
+amount, to disk before replying. The coordinator writes the decision to disk before sending
+it. Without the first write, a participant could vote YES, crash, and forget it promised the
+money. Without the second, a coordinator could crash after telling one branch "commit" and
+recover with no memory of it. Branch state is one JSON file per branch, written atomically
+(temp file, `fsync`, `os.replace`), so a crash mid-write never leaves a half-written file.
+
+**Reserve in phase 1, apply in phase 2.** A YES vote reserves the amount instead of
+debiting it. The available balance excludes reservations, so the same money cannot back two
+concurrent transfers, and an ABORT only has to release the reservation.
+
+**Recovery with presumed abort.** When a coordinator restarts, any transaction still in
+phase 1 (no decision on disk) is aborted. A participant that voted YES and never heard the
+decision is "in doubt": it cannot abort on its own, so it periodically asks the coordinator.
+If the coordinator has no record of the transaction, the answer is ABORT. Presuming abort is
+safe because no participant can have applied a commit that was never written. The design
+write-up also covers the classic 2PC blocking case (coordinator down after participants
+voted YES) and shows it in a screenshot.
+
+**Idempotent retries.** `POST /transferencias` and the offline sync endpoint accept an
+`Idempotency-Key` header, so a client that retries after a timeout never moves money twice.
+Phase 2 messages are idempotent too, because the coordinator re-delivers decisions until
+they are acknowledged. The receipt Lambda is idempotent because SQS delivers at least once.
+
+**Lamport, then vector clocks.** Sprint 1 stamped every operation with a Lamport clock.
+Sprint 2 switched to vector clocks (one counter per branch), which can tell causally related
+events from concurrent ones. `agencia/mesclar_logs.py` merges the logs of the 3 branches and
+lists the causal send-to-credit pair of each transfer and the concurrent pairs.
+
+**RabbitMQ with a dead-letter queue** (sprint 2, `agencia/src/services/mensageria.py`).
+Branches publish and consume through a topic exchange, so a credit reaches a branch that was
+offline when it was published. A message that fails twice goes to a dead-letter exchange
+instead of being lost or retried forever. `agencia/mensagens_mortas.py` lists or re-queues
+those messages. Since sprint 4, transfers use 2PC and RabbitMQ is optional.
+
+**Offline-first Flutter app that rejects stale writes** (`app_mobile/`). The app caches
+balances in SQLite and queues operations made offline. Each queued operation carries the
+vector clock the app last saw for that branch. On reconnect it calls
+`POST /contas/{id}/sincronizar`. If the branch's vector changed since then, the branch
+refuses with HTTP 409 and returns the real state, and the user decides whether to apply the
+operation on the real balance or discard it. This avoids silently applying a write based on
+an outdated balance.
+
+**Leader election with Bully** (`agencia/src/services/bully.py`). On startup each branch
+starts an election, and the highest live id wins. A heartbeat (3 s by default) checks the
+leader and starts a new election when it stops answering.
+
+**Serverless receipts with a transactional outbox** (`serverless/`, `localstack/init.sh`).
+The receipt event is saved as pending in the same atomic write as the 2PC decision. A
+background loop publishes pending events to SNS until it succeeds. Without the outbox, a
+coordinator crash between "decision written" and "event published" would lose the receipt
+for good, and so would a LocalStack outage. The 2PC itself stays in long-running containers:
+it needs durable local state and timers, which a stateless function does not have.
+
+The full design write-up, with the reasoning for each decision, failure scenario walkthroughs
+and trade-offs, is in [`RESPOSTAS.md`](RESPOSTAS.md) (in Portuguese).
+
+## Testing
+
+40 pytest tests in [`agencia/tests/`](agencia/tests/):
+
+| File | Tests | Covers |
+|------|-------|--------|
+| `test_relogio_vetorial.py` | 14 | Vector clock rules and happened-before / concurrency comparison |
+| `test_sincronizacao.py` | 9 | Offline sync endpoint: accept, 409 on stale vector, idempotency |
+| `test_bully.py` | 7 | Bully election with 3 simulated branches in memory |
+| `test_2pc.py` | 10 | Commit, abort, reservations, idempotent decisions, presumed abort, restart, outbox |
+
+```bash
+cd agencia && python -m pytest tests/ -v
+```
+
+**Fault injection.** Setting `FALHA_2PC_<branch id>` kills that branch with `os._exit(1)`
+(no cleanup, like a real crash) at one exact point of the protocol:
+
+| Point | Where the crash happens |
+|-------|-------------------------|
+| `participante-apos-votar` | Participant wrote its YES vote, before replying |
+| `participante-antes-de-aplicar` | Participant received the decision, before applying it |
+| `coordenador-antes-de-decidir` | Coordinator finished phase 1, before writing the decision |
+| `coordenador-apos-decidir` | Coordinator wrote the decision, before delivering it |
 
 ```powershell
 docker compose down; $env:FALHA_2PC_2 = "coordenador-antes-de-decidir"; docker compose up -d
 ```
 
-## Novidades do Sprint 3
+`agencia/transacoes.py` shows the transactions each branch coordinates or participates in,
+and checks the invariants (sum of balances, total reserved). `agencia/capturar-evidencias-sprint4.ps1`
+runs the scenarios (`base`, `2pc`, `participante`, `coordenador`, `commit-apos-queda`,
+`bloqueio`, `nuvem`) and captures the screenshots in `evidencias/sprint4/`.
 
-- **Eleição de líder (Bully)** entre as 3 agências (`agencia/src/services/bully.py`): ao subir,
-  cada agência inicia uma eleição; vence sempre a de maior id entre as ativas. Um heartbeat
-  (3 s) verifica a líder e dispara nova eleição se ela parar de responder. A líder ainda é só
-  informativa: no Sprint 4 ela vai coordenar as transações distribuídas.
-- **Histórico de lideranças** reconstruído a partir dos logs (`agencia/historico_lideranca.py`).
-- **Sincronização offline-first** (`POST /contas/{id}/sincronizar`): o app manda o vetor que
-  conhecia da agência; se o vetor atual for diferente, a agência recusa com 409 e devolve o
-  estado real da conta.
-- **App Flutter** (`app_mobile/`): login, saldo, depósito, saque, transferência, painel da
-  líder em tempo real com indicador de agências ativas, cache local, fila de pendentes e
-  sincronização automática. Instruções em [`app_mobile/README.md`](app_mobile/README.md).
+There is no CI pipeline yet; the tests are run locally.
 
-```
-App Flutter ──REST──> Agencia 0 ─┐        GET /bully/lider (a cada 3 s, nas 3 agencias)
-   │  SQLite: cache + fila        ├─ Bully: ELEICAO / COORDENADOR / heartbeat entre si
-   └─ ao reconectar:              │
-      POST /contas/{id}/sincronizar {vetorConhecido} ──> IGUAL? aplica : 409 + estado real
-                      Agencia 1 ─┤
-                      Agencia 2 ─┘ (maior id ativo = lider)
+## Running locally
+
+### With Docker (sprint 4)
+
+Requires Docker Desktop. From the repository root:
+
+```powershell
+Copy-Item .env.example .env     # then set TOKEN_INTERNO (and LOCALSTACK_AUTH_TOKEN for the cloud)
+docker compose up --build -d    # branches 0, 1 and 2 on http://localhost:4000..4002
+docker compose --profile nuvem up --build -d   # + LocalStack (init.sh creates the AWS resources)
 ```
 
-## Arquitetura (Sprint 2)
+Interactive API docs (generated by FastAPI): <http://localhost:4000/docs>.
 
-Uma agência é um serviço REST independente. O mesmo código é executado 3 vezes com
-identidades diferentes (`AGENCIA_ID=0|1|2`), formando 3 agências. As contas são
-**particionadas** (não replicadas) entre elas: a agência responsável por uma conta é
-`id_conta % 3`.
+Receipt for a transfer, using the `txId` returned by `POST /transferencias`:
+`http://localhost:4566/_aws/execute-api/iceibank/prod/comprovantes/<txId>`.
 
-No Sprint 2, a transferência entre agências deixou de ser uma chamada REST direta. A agência
-de origem debita localmente e **publica** o crédito no RabbitMQ; a agência de destino o
-**consome** de forma assíncrona, mesmo que estivesse fora do ar no momento da publicação.
+Transaction state: `cd agencia; python transacoes.py` (reads `TOKEN_INTERNO` from `.env`).
 
-```
-POST /transferencias (Agencia 0)
-  ├─ debito local                  TRANSFERENCIA_DEBITO   [2,0,0]
-  ├─ envio (regra 2)               TRANSFERENCIA_ENVIADA  [3,0,0]
-  └─ publish  iceibank.eventos  --agencia.1.creditar-->  fila-agencia-1
-                                                            │
-                        Agencia 1 (consumidor no mesmo event loop do FastAPI)
-                        └─ recebimento (regra 3)  TRANSFERENCIA_CREDITO_REMOTO [3,2,0]
-
-Credito que falha duas vezes  --x-dead-letter-exchange-->  iceibank.mortas -> fila-mortas
-```
-
-Toda operação é carimbada com o **relógio vetorial** (um contador por agência) e registrada
-em um arquivo de eventos por agência. Comparando os vetores, o `mesclar_logs.py` separa os
-pares de eventos causalmente relacionados dos comprovadamente concorrentes.
-
-## Stack
-
-- **Backend:** Python 3.12+ + FastAPI (escolha mantida do Sprint 1 ao Sprint 4)
-- **Comunicação entre agências:** HTTP + 2PC (Sprint 4); RabbitMQ (CloudAMQP, plano Little Lemur) via `aio-pika`
-- **Relógio lógico:** relógio vetorial
-- **Autenticação:** JWT (HS256)
-- **Frontend:** Vite + React + TypeScript
-- **Estado:** desde o Sprint 4, um arquivo JSON por agência, gravado de forma atômica num volume Docker
-- **Containers e nuvem:** Docker Compose; LocalStack (SNS, SQS, Lambda, S3, DynamoDB, API Gateway)
-
-## Estrutura do repositório
-
-```
-iceibank/
-├── agencia/              # servico de agencia (executado 3x com AGENCIA_ID diferente)
-│   ├── requirements.txt
-│   ├── .env.example          # modelo do .env com a RABBITMQ_URL (o .env fica fora do Git)
-│   ├── src/
-│   │   ├── main.py           # cria o app, conecta ao RabbitMQ e sobe o consumidor
-│   │   ├── config.py         # particionamento, JWT e RABBITMQ_URL
-│   │   ├── routes.py         # declaracao das rotas
-│   │   ├── models/           # entidade Conta e schemas Pydantic (inclui MensagemCredito)
-│   │   ├── controllers/      # contas e transferencias (inclui o consumidor de creditos)
-│   │   ├── services/         # relogio vetorial, registro de eventos, mensageria e Bully
-│   │   └── auth/             # autenticacao JWT
-│   ├── tests/                # relogio vetorial, Bully e sincronizacao offline
-│   ├── data/                 # logs .jsonl gerados em execucao (fora do Git)
-│   ├── mesclar_logs.py       # linha do tempo causal: pares concorrentes e causais
-│   ├── mensagens_mortas.py   # inspeciona e reprocessa a fila-mortas
-│   ├── historico_lideranca.py # Sprint 3: linha do tempo de lideres a partir dos logs
-│   ├── capturar-evidencias-sprint2.sh
-│   └── capturar-evidencias-sprint3.sh
-├── frontend/             # interface web que consome a API autenticada
-├── app_mobile/           # Sprint 3: app Flutter (ver app_mobile/README.md)
-├── evidencias/sprint1/   # prints do Sprint 1
-├── evidencias/sprint2/   # prints do Sprint 2
-├── evidencias/sprint3/   # prints do Sprint 3
-└── RESPOSTAS.md          # respostas as questoes e justificativas de design
-```
-
-## Como executar
-
-### 1. RabbitMQ
-
-Crie uma instância grátis no [CloudAMQP](https://www.cloudamqp.com/) (plano **Little Lemur**,
-que é RabbitMQ) e copie a **AMQP URL** do painel da instância. Grave-a em `agencia/.env`:
-
-```bash
-cd agencia
-cp .env.example .env      # e edite a linha RABBITMQ_URL
-```
-
-Alternativa local: `docker run -d -p 5672:5672 -p 15672:15672 rabbitmq:3-management` e
-`RABBITMQ_URL=amqp://guest:guest@localhost:5672/`.
-
-Não é preciso criar exchange nem filas: cada agência declara a topologia inteira ao subir.
-
-### 2. Backend - as 3 agências
+### Without Docker
 
 ```bash
 cd agencia
@@ -215,50 +232,18 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Abra três terminais:
+Then, in three terminals:
 
 ```bash
-# Terminal 1
 cd agencia && source venv/bin/activate && AGENCIA_ID=0 python -m src.main
-# Terminal 2
 cd agencia && source venv/bin/activate && AGENCIA_ID=1 python -m src.main
-# Terminal 3
 cd agencia && source venv/bin/activate && AGENCIA_ID=2 python -m src.main
 ```
 
-Cada agência mostra `ouvindo na porta 400X` e `consumindo a fila fila-agencia-X`. Se precisar
-de portas exclusivas (máquina compartilhada de laboratório), defina `OFFSET` com os dois
-últimos dígitos da matrícula: `OFFSET=42 AGENCIA_ID=0 python -m src.main`.
+PowerShell equivalents, RabbitMQ setup and more options are in the
+[Portuguese README](README.pt-BR.md#como-executar).
 
-Documentação interativa da API (gerada pelo FastAPI): <http://localhost:4000/docs>
-
-#### No Windows (PowerShell)
-
-```powershell
-cd agencia
-python -m venv venv
-.\venv\Scripts\pip install -r requirements.txt
-```
-
-Três terminais do PowerShell, um por agência:
-
-```powershell
-cd agencia; $env:AGENCIA_ID=0; .\venv\Scripts\python -m src.main
-```
-
-```powershell
-cd agencia; $env:AGENCIA_ID=1; .\venv\Scripts\python -m src.main
-```
-
-```powershell
-cd agencia; $env:AGENCIA_ID=2; .\venv\Scripts\python -m src.main
-```
-
-No PowerShell, prefira `127.0.0.1` a `localhost` nas consultas: no Windows, `localhost` tenta
-o IPv6 primeiro e cada chamada demora ~2 s a mais (por isso as agências também se chamam
-por `127.0.0.1`; ver `HOST_AGENCIAS` em `config.py`).
-
-### 3. Frontend
+### Web client
 
 ```bash
 cd frontend
@@ -266,127 +251,34 @@ npm install
 npm run dev
 ```
 
-Abre em <http://localhost:5173>. O seletor "porta de entrada" no topo escolhe com qual
-das 3 agências a tela vai falar.
+Opens at <http://localhost:5173>. A selector at the top picks which branch the page talks to.
 
-### Usuários de teste
+### Mobile app
 
-| Usuário | Senha | Contas | Agência de cada conta |
-|---------|-------|--------|------------------------|
-| `ana`   | `senha123` | 0, 3 | Agência 0, Agência 0 |
-| `bruno` | `senha123` | 1, 4 | Agência 1, Agência 1 |
-| `carla` | `senha123` | 2, 5 | Agência 2, Agência 2 |
+See [`app_mobile/README.md`](app_mobile/README.md) (in Portuguese).
 
-### Linha do tempo causal
+### Demo users
 
-Depois de gerar operações, lista os eventos das 3 agências, os pares concorrentes e o par
-causal envio -> crédito de cada transferência:
+| User | Password | Accounts |
+|------|----------|----------|
+| `ana` | `senha123` | 0, 3 (branch 0) |
+| `bruno` | `senha123` | 1, 4 (branch 1) |
+| `carla` | `senha123` | 2, 5 (branch 2) |
 
-```bash
-cd agencia && python mesclar_logs.py          # ate 20 pares concorrentes
-cd agencia && python mesclar_logs.py --todos  # todos
-```
+These are local demo credentials. The JWT secret also has a development default in
+`docker-compose.yml`; override `JWT_SEGREDO` in `.env` for anything beyond a local demo.
 
-### Fila de mensagens mortas (funcionalidade adicional)
+## Project status and limitations
 
-```bash
-cd agencia && python mensagens_mortas.py                # lista, sem remover
-cd agencia && python mensagens_mortas.py --reprocessar  # devolve para a fila de origem
-```
+- Academic project. It is not deployed and has no real users. The "cloud" is LocalStack.
+- 2PC is a blocking protocol: if the coordinator stays down after participants voted YES,
+  the reserved money stays locked until it comes back. This is shown on purpose
+  (`evidencias/sprint4/bloqueio.png`).
+- Branches share one internal token. There is no mutual TLS or per-service identity.
+- State is a JSON file per branch, not a database. Transaction history grows without a
+  cleanup policy.
+- No CI pipeline, linter or type checker.
 
-### Eleição de líder (Sprint 3)
+## License
 
-Com as 3 agências no ar, consulte quem cada uma considera líder:
-
-```powershell
-Invoke-RestMethod http://127.0.0.1:4000/bully/lider
-Invoke-RestMethod http://127.0.0.1:4001/bully/lider
-Invoke-RestMethod http://127.0.0.1:4002/bully/lider
-```
-
-O heartbeat e o timeout são configuráveis por variável de ambiente (padrão 3000 ms e 1000 ms):
-
-```powershell
-$env:BULLY_INTERVALO_MS=2000; $env:BULLY_TIMEOUT_MS=800; $env:AGENCIA_ID=0; .\venv\Scripts\python -m src.main
-```
-
-Histórico de lideranças reconstruído dos logs (apague `data/*.jsonl` antes de uma demo limpa):
-
-```bash
-cd agencia && python historico_lideranca.py
-cd agencia && python historico_lideranca.py --so-lideres
-```
-
-### App Flutter (Sprint 3)
-
-Ver [`app_mobile/README.md`](app_mobile/README.md).
-
-### Testes
-
-Relógio vetorial, algoritmo de Bully (3 agências simuladas em memória) e endpoint de
-sincronização:
-
-```bash
-cd agencia && python -m pytest tests/ -v
-```
-
-### Evidências automáticas (macOS)
-
-`agencia/capturar-evidencias-sprint2.sh` sobe as agências, executa o cenário e tira o print
-da tela inteira em `evidencias/sprint2/`, com a data visível:
-
-```bash
-cd agencia && source venv/bin/activate
-./capturar-evidencias-sprint2.sh resiliencia      # resiliencia-fila.png
-./capturar-evidencias-sprint2.sh linha-do-tempo   # linha-do-tempo-causal.png
-./capturar-evidencias-sprint2.sh dead-letter      # funcionalidade-adicional.png
-```
-
-### Evidências automáticas do Sprint 3 (Windows)
-
-`agencia/capturar-evidencias-sprint3.ps1` faz o mesmo no Windows para os 4 prints de backend
-(os do app são feitos no emulador). Maximize a janela do PowerShell antes:
-
-```powershell
-cd agencia
-powershell -ExecutionPolicy Bypass -File .\capturar-evidencias-sprint3.ps1 eleicao     # eleicao-inicial.png
-powershell -ExecutionPolicy Bypass -File .\capturar-evidencias-sprint3.ps1 failover    # failover.png
-powershell -ExecutionPolicy Bypass -File .\capturar-evidencias-sprint3.ps1 historico   # historico-lideranca.png
-powershell -ExecutionPolicy Bypass -File .\capturar-evidencias-sprint3.ps1 conflito    # conflito-sincronizacao.png
-```
-
-No macOS, `agencia/capturar-evidencias-sprint3.sh` tem os mesmos cenários.
-
-`agencia/demonstracao.sh` e `agencia/capturar-evidencias.sh` são os roteiros do Sprint 1 e
-foram mantidos como histórico (ainda usam a rota `creditar-remoto`, que não existe mais).
-
-## Endpoints
-
-| Método | Rota | Proteção | Descrição |
-|--------|------|----------|-----------|
-| POST | `/auth/login` | pública | Autentica e devolve o JWT |
-| POST | `/contas` | token de usuário | Cria conta (recusa conta de outra agência) |
-| GET | `/contas/{id}` | token de usuário | Consulta saldo |
-| POST | `/contas/{id}/depositar` | token de usuário | Depósito |
-| POST | `/contas/{id}/sacar` | token de usuário | Saque |
-| POST | `/transferencias` | token de usuário | Local, ou publicação no RabbitMQ se o destino for outra agência. Aceita `Idempotency-Key` |
-| GET | `/status` | pública | Identidade da agência, relógio vetorial atual e contas sob sua guarda |
-| POST | `/contas/{id}/sincronizar` | token de usuário | Sprint 3: aplica operação feita offline (`DEPOSITO`, `SAQUE`, `TRANSFERENCIA`) se `vetorConhecido` == vetor atual; senão 409. Aceita `Idempotency-Key` |
-| POST | `/bully/eleicao` | entre agências | Sprint 3: mensagem de eleição (`origemId`, `vetorEnvio`); o 200 é o "OK" |
-| POST | `/bully/coordenador` | entre agências | Sprint 3: anúncio da nova líder (`liderId`, `vetorEnvio`) |
-| GET | `/bully/lider` | pública | Sprint 3: `{idAgencia, liderAtual}`; usada pelo heartbeat e pelo app |
-
-`GET /contas/{id}` passou a devolver também `vetorAtual` (o vetor da agência no momento da
-leitura), que o app guarda para a sincronização offline.
-
-A rota interna `/contas/{id}/creditar-remoto` do Sprint 1 foi removida: o crédito remoto
-agora chega pela fila.
-
-## Limitações conhecidas (intencionais neste sprint)
-
-- **Resposta 200 = publicada, não creditada.** O crédito entre agências é aplicado de forma
-  assíncrona; a origem não recebe confirmação.
-- **Estado em memória.** Se a agência de destino reiniciar, as contas somem; a mensagem chega
-  mas não encontra a conta. Com a dead-letter, o crédito fica na `fila-mortas` para ser
-  reprocessado, mas o débito na origem não é desfeito automaticamente. Garantir atomicidade
-  entre as agências e o objetivo do Sprint 4 (2PC ou Saga).
+No license file has been added yet.
